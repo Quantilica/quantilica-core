@@ -479,10 +479,16 @@ def test_converter_inventory_empty_plan_is_not_none():
 
 
 def test_planned_validates_the_skip_reason():
-    for reason in ("gemeo", "nao_tabular", "superado", None):
+    for reason in ("gemeo", "nao_tabular", "superado", "vazio", None):
         assert Planned(Path("x"), None, reason).skip_reason == reason
     with pytest.raises(ValueError, match="skip_reason"):
         Planned(Path("x"), None, "whatever")
+
+
+def test_skip_reasons_include_vazio():
+    assert "vazio" in lake.SKIP_REASONS
+    with pytest.raises(ValueError, match="vazio"):
+        Planned(Path("x"), None, "vazia")
 
 
 def test_planned_is_frozen():

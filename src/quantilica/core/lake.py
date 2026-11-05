@@ -116,7 +116,7 @@ _SHA256 = re.compile(r"^[0-9a-fA-F]{64}$")
 _TEMP_SUFFIX = ".tmp"
 
 # Why a raw file is not converted to a dataset (see ``Planned``).
-SKIP_REASONS = ("gemeo", "nao_tabular", "superado")
+SKIP_REASONS = ("gemeo", "nao_tabular", "superado", "vazio")
 
 LinkMode = Literal["hardlink", "symlink", "copy"]
 _LINK_MODES: tuple[LinkMode, ...] = ("hardlink", "symlink", "copy")
@@ -387,7 +387,10 @@ class Planned:
       (the converter reads the twin);
     - ``"nao_tabular"``: documentation, layouts, maps and other non-tabular
       files;
-    - ``"superado"``: an older version of a file that has a newer one.
+    - ``"superado"``: an older version of a file that has a newer one;
+    - ``"vazio"``: a raw file with no data row at all (only preamble and/or
+      header, or only a "no data" placeholder line), so there is nothing to
+      convert.
 
     A file with ``skip_reason`` set is expected to have no Parquet; any other
     file in the inventory is expected to produce one.
