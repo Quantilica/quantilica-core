@@ -5,6 +5,12 @@ Todas as mudanças notáveis deste projeto serão documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [Unreleased]
+
+### Corrigido
+
+- `check_payload`: um ZIP com membro em método de compressão que o Python não lê (Deflate64, usado em CSVs muito grandes, como os microdados do ENEM 2025) deixa de derrubar a validação com `NotImplementedError` e de ter o download descartado. O arquivo passa a ser testado inteiro pelo 7-Zip (`7z`, `7zz` ou `7za`) e uma falha vira `CorruptPayloadError`; sem 7-Zip, valida o índice do ZIP e o CRC dos membros legíveis e registra um aviso no log com os membros que ficaram sem conferência até a extração. `NotImplementedError` no `testzip` também vira `CorruptPayloadError` ("ZIP inválido").
+
 ## [0.28.0] - 2026-11-28
 
 ### Adicionado

@@ -226,6 +226,85 @@ _DATA_SUFFIXES = frozenset(
 _HTML_PREFIXES = (b"<!doctype html", b"<html")
 
 
+def _find_7z() -> str | None:
+    """Return the path of an installed 7-Zip binary (``7z``, ``7zz`` or ``7za``)."""
+    return shutil.which("7z") or shutil.which("7zz") or shutil.which("7za")
+
+
+def _zip_readable_methods() -> frozenset[int]:
+    """Compression methods the stdlib ``zipfile`` can read on this interpreter."""
+    methods = {zipfile.ZIP_STORED}
+    for method, module in (
+        (zipfile.ZIP_DEFLATED, "zlib"),
+        (zipfile.ZIP_BZIP2, "bz2"),
+        (zipfile.ZIP_LZMA, "lzma"),
+    ):
+        try:
+            __import__(module)
+        except ImportError:  # pragma: no cover - interpreter built without it
+            continue
+        methods.add(method)
+    return frozenset(methods)
+
+
+def _check_zip_readable_members(
+    archive: zipfile.ZipFile, readable: frozenset[int]
+) -> None:
+    """Read every member the stdlib can decompress so its CRC-32 is verified."""
+    for info in archive.infolist():
+        if info.compress_type not in readable or info.is_dir():
+            continue
+        with archive.open(info) as member:
+            while member.read(DEFAULT_CHUNK_SIZE):
+                pass
+
+
+def _check_zip(path: Path, label: str) -> None:
+    """Validate a ``.zip``/``.xlsx`` payload, including exotic compression methods.
+
+    The stdlib reads only STORED, DEFLATED, BZIP2 and LZMA. A member in another
+    method (Deflate64, used by some portals for very large CSVs) makes
+    ``ZipFile.testzip`` raise ``NotImplementedError``. In that case the whole
+    archive is tested by 7-Zip when it is installed; otherwise the ZIP index and
+    the CRC of the readable members are verified, and a warning lists the
+    members left unchecked until extraction.
+    """
+    tool: str | None = None
+    try:
+        with zipfile.ZipFile(path) as archive:
+            readable = _zip_readable_methods()
+            unreadable = [
+                info.filename
+                for info in archive.infolist()
+                if info.compress_type not in readable
+            ]
+            if not unreadable:
+                bad = archive.testzip()
+                if bad is not None:
+                    raise CorruptPayloadError(f"{label}: CRC inválido em {bad}")
+                return
+            tool = _find_7z()
+            if tool is None:
+                _check_zip_readable_members(archive, readable)
+                _LOGGER.warning(
+                    "%s: %d membro(s) em método de compressão que o Python não lê "
+                    "(%s) e sem 7-Zip instalado; o índice do ZIP e o CRC dos "
+                    "demais membros foram conferidos, estes só serão verificados "
+                    "na extração",
+                    label,
+                    len(unreadable),
+                    ", ".join(unreadable[:5])
+                    + (", ..." if len(unreadable) > 5 else ""),
+                )
+                return
+    except (zipfile.BadZipFile, OSError, EOFError, NotImplementedError) as exc:
+        raise CorruptPayloadError(f"{label}: ZIP inválido: {exc}") from exc
+    proc = subprocess.run([tool, "t", "-bd", str(path)], capture_output=True, text=True)
+    if proc.returncode != 0:
+        detail = (proc.stdout.strip() or proc.stderr.strip())[-200:]
+        raise CorruptPayloadError(f"{label}: ZIP inválido: {detail}")
+
+
 def check_payload(
     path: str | os.PathLike[str],
     name: str | None = None,
@@ -238,7 +317,10 @@ def check_payload(
 
     ``name`` is the final file name (``path`` may be a temporary file). A data
     file (``.csv``, ``.zip``...) that starts with an HTML document is a portal's
-    error page; a ``.zip``/``.xlsx`` must pass ``testzip``; a ``.7z`` must pass
+    error page; a ``.zip``/``.xlsx`` must pass ``testzip`` (an archive with a member
+    in a method the stdlib cannot read, such as Deflate64, is tested by 7-Zip
+    instead, or by index and readable-member CRC with a logged warning when no
+    7-Zip is installed); a ``.7z`` must pass
     ``7z t`` (skipped when no 7z binary is installed); a ``.parquet`` must have
     at least 12 bytes and begin/end with ``PAR1``.
 
@@ -320,17 +402,9 @@ def check_payload(
             )
 
     if suffix in (".zip", ".xlsx"):
-        try:
-            with zipfile.ZipFile(path) as archive:
-                bad = archive.testzip()
-        except (zipfile.BadZipFile, OSError, EOFError) as exc:
-            raise CorruptPayloadError(
-                f"{name or path.name}: ZIP inválido: {exc}"
-            ) from exc
-        if bad is not None:
-            raise CorruptPayloadError(f"{name or path.name}: CRC inválido em {bad}")
+        _check_zip(path, name or path.name)
     elif suffix == ".7z":
-        tool = shutil.which("7z") or shutil.which("7zz") or shutil.which("7za")
+        tool = _find_7z()
         if tool is None:
             return
         proc = subprocess.run(
