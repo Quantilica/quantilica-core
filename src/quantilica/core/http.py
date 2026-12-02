@@ -1179,8 +1179,7 @@ class HttpClient:
         the new download is discarded and the existing file is returned,
         preventing creation of a new timestamped version when content is
         unchanged. This implements the "remote_only + CAS sha256" policy
-        for A7 sources (dynamic exports without reliable HTTP metadata)
-        per ADR 2026-10-30.
+        for A7 sources (dynamic exports without reliable HTTP metadata).
 
         The provenance sidecar written after a successful GET always records
         the headers captured from the GET stream itself (``ETag`` /
@@ -1636,7 +1635,7 @@ def _find_existing_by_sha256(
 ) -> Path | None:
     """Find an existing file in the same directory with matching SHA-256.
 
-    Used for CAS-by-SHA256 deduplication (F3 policy in ADR 2026-10-30):
+    Used for CAS-by-SHA256 deduplication ("remote_only + CAS sha256" policy):
     when a source regenerates files daily with identical content, we avoid
     creating a new @YYYYMMDD version by matching against existing manifests.
     Legacy files without the ``@YYYYMMDD`` stamp (same logical key and

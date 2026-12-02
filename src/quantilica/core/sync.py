@@ -160,9 +160,9 @@ class HttpFreshnessProbe:
         """
         if self.policy == FreshnessPolicy.REMOTE_ONLY:
             # F3: freshness is content-addressed. HTTP headers are neither
-            # reliable nor wanted here; the CAS sha256 dedup (ADR 2026-10-16,
-            # workers/ingest/orchestrator.py) is the single source of truth,
-            # so a HEAD probe would be wasted work (and can trigger WAF).
+            # reliable nor wanted here; the CAS sha256 dedup done at ingest time
+            # is the single source of truth, so a HEAD probe would be wasted
+            # work (and can trigger WAF).
             return None
         response = None
         try:
