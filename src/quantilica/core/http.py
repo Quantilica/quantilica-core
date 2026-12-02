@@ -1171,7 +1171,7 @@ class HttpClient:
         (e.g. not a JSON object), the check fails safe: the file is simply
         (re)downloaded.
 
-        **CAS-by-SHA256 deduplication (F3 policy):** when
+        **CAS-by-SHA256 deduplication (remote_only policy):** when
         ``deduplicate_by_sha256=True``, after downloading the content the
         function checks for existing files in the same directory with the
         same logical base name (slug + partition, different @YYYYMMDD
@@ -1458,8 +1458,9 @@ class HttpClient:
                 if expected_format is not None:
                     validate_payload_signature(temp_path, expected_format)
 
-                # CAS-by-SHA256 deduplication (F3 policy): if enabled, check for
-                # existing file with same content before creating new @YYYYMMDD version.
+                # CAS-by-SHA256 deduplication (remote_only policy): if enabled, check
+                # for an existing file with same content before creating a new
+                # @YYYYMMDD version.
                 if deduplicate_by_sha256:
                     existing = _find_existing_by_sha256(
                         target, outcome["sha256"], self.logger

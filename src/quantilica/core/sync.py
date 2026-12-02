@@ -40,7 +40,7 @@ class FreshnessPolicy(StrEnum):
     HEAD_OR_MANIFEST = "head_or_manifest"
     # F2: Fallback para GET Range: bytes=0-0 se HEAD retornar 403/405/sem headers
     HEAD_FALLBACK_GET = "head_fallback_get"
-    # F3: Validação de conteúdo em stream com deduplicação CAS por sha256 local
+    # Validação de conteúdo em stream com deduplicação CAS por sha256 local
     REMOTE_ONLY = "remote_only"
 
 
@@ -159,7 +159,7 @@ class HttpFreshnessProbe:
             ``REMOTE_ONLY`` (content-addressed freshness — see below).
         """
         if self.policy == FreshnessPolicy.REMOTE_ONLY:
-            # F3: freshness is content-addressed. HTTP headers are neither
+            # Freshness is content-addressed. HTTP headers are neither
             # reliable nor wanted here; the CAS sha256 dedup done at ingest time
             # is the single source of truth, so a HEAD probe would be wasted
             # work (and can trigger WAF).

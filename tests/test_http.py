@@ -997,7 +997,7 @@ def test_download_with_manifest_corrupt_sidecar_failsafe_downloads(
 
 
 def test_download_with_manifest_cas_sha256_deduplication(tmp_path):
-    """CAS-by-SHA256: returns existing file when content matches (F3 policy).
+    """CAS-by-SHA256: returns existing file when content matches.
 
     Implements remote_only + CAS sha256 for A7 sources.
     When a source regenerates files daily with identical content, avoids
