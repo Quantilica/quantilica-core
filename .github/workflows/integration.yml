@@ -34,7 +34,7 @@ jobs:
               "quantilica-analytics",
               "quantilica-cli",
               "quantilica-catalog",
-              # >>> registro:membros (gerado por infra/registry_build.py --listas; não editar)
+              # >>> registro:membros (gerado a partir do registro de fetchers; não editar)
               "anac-fetcher",
               "anp-fetcher",
               "bcb-sgs-fetcher",
@@ -59,7 +59,7 @@ jobs:
           bcb-sgs-fetcher = { workspace = true }
           TOML
           FETCHERS=(
-            # >>> registro:clone (gerado por infra/registry_build.py --listas; não editar)
+            # >>> registro:clone (gerado a partir do registro de fetchers; não editar)
             anac-fetcher
             anp-fetcher
             bcb-sgs-fetcher
@@ -108,7 +108,7 @@ jobs:
           cd ws
           FAILED=""
           FETCHERS=(
-            # >>> registro:testes (gerado por infra/registry_build.py --listas; não editar)
+            # >>> registro:testes (gerado a partir do registro de fetchers; não editar)
             anac-fetcher
             anp-fetcher
             bcb-sgs-fetcher
