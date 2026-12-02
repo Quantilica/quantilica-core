@@ -7,6 +7,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [0.28.2] - 2026-12-02
+
 ### Corrigido
 
 - `select_current`: a variável de tipo passa de restrita (`str` ou `PurePath`) a limitada (`str | PurePath`), e o verificador de tipos passa a devolver `list[Path]` para entrada `Path` (antes devolvia `list[PurePath]`). Só tipagem; o comportamento em execução não muda.
