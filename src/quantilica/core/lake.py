@@ -510,7 +510,7 @@ def _digest_of(root: Path, rel: str) -> str:
     return sha256_file(root / rel).lower()
 
 
-def _select[P: (str, PurePath)](
+def _select[P: str | PurePath](
     paths: Iterable[P],
     exclude: Collection[str] | None,
     root: str | os.PathLike[str] | None,
@@ -552,7 +552,7 @@ def _select[P: (str, PurePath)](
     return selected, excluded
 
 
-def select_current[P: (str, PurePath)](
+def select_current[P: str | PurePath](
     paths: Iterable[P],
     *,
     exclude: Collection[str] | None = None,

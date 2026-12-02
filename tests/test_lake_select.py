@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import errno
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from typing import assert_type
 
 import pytest
 
@@ -69,6 +70,23 @@ def test_select_current_newest_version_wins():
         "ds/a@20260201.csv",
     ]
     assert select_current(paths) == ["ds/a@20260301.csv"]
+
+
+def test_select_current_keeps_the_input_type():
+    # TypeVar limitada (`str | PurePath`): o tipo da entrada volta na saída.
+    # `assert_type` só vale para o verificador de tipos (`pyright tests/...`).
+    as_str = select_current(["ds/a@20260101.csv", "ds/a@20260201.csv"])
+    assert_type(as_str, list[str])
+    assert as_str == ["ds/a@20260201.csv"]
+
+    as_path = select_current([Path("ds/a@20260101.csv"), Path("ds/a@20260201.csv")])
+    assert_type(as_path, list[Path])
+    assert as_path == [Path("ds/a@20260201.csv")]
+    assert all(type(p) is type(Path()) for p in as_path)
+
+    as_pure = select_current([PurePosixPath("ds/a@20260101.csv")])
+    assert_type(as_pure, list[PurePosixPath])
+    assert as_pure == [PurePosixPath("ds/a@20260101.csv")]
 
 
 def test_select_current_datetime_beats_date_of_same_day():
