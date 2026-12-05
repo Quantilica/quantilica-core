@@ -285,7 +285,7 @@ DEFAULT_RETRY_EXCEPTIONS = (
 VerifyOption = bool | str | ssl.SSLContext
 """TLS verification setting accepted by :class:`HttpClient`.
 
-``True`` (default) verifies with the system/httpx trust store, a ``str``
+``True`` (default) verifies with the system/httpx2 trust store, a ``str``
 path points at a custom CA bundle file or directory, an ``SSLContext``
 is used as-is, and ``False`` disables verification (ops escape hatch
 only — never ship it as a default).
