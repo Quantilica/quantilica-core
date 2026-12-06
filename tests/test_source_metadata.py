@@ -430,7 +430,7 @@ def test_freshness_hit_without_sidecar_creates_none(tmp_path: Path):
     assert "GET" not in calls
 
 
-def test_freshness_hit_records_the_callers_date_when_server_has_none(tmp_path: Path):
+def test_weak_freshness_hit_leaves_the_callers_date_out(tmp_path: Path):
     target = _fresh_local_file(tmp_path)
     _plain_sidecar(target)
     handler, _ = _handler(validators=False)
@@ -442,8 +442,8 @@ def test_freshness_hit_records_the_callers_date_when_server_has_none(tmp_path: P
         **_kwargs(),
     )
     meta = _sidecar(target)["source_meta"]
-    assert meta["last_modified"] == "2026-12-01T00:00:00Z"
-    assert meta["modified_source"] == "api"
+    # Raw file present and no Last-Modified: a weak verdict, so no validators.
+    assert "last_modified" not in meta and "modified_source" not in meta
 
 
 def test_sidecar_only_hit_enriches_the_sidecar(tmp_path: Path):
@@ -534,6 +534,132 @@ async def test_async_caller_date_and_freshness_hit_enrichment(tmp_path: Path):
     )
     assert "GET" not in calls
     meta = _sidecar(target)["source_meta"]
-    assert meta["last_modified"] == "2026-12-01T00:00:00Z"
-    assert meta["modified_source"] == "api"
+    # Raw file present and no Last-Modified: a weak verdict, so no validators.
+    assert "last_modified" not in meta and "modified_source" not in meta
     assert meta["content_type"] == "text/csv; charset=utf-8"
+
+
+# --------------------------------------------------------------------------
+# Review fixes: weak verdicts, failing writes, label rules, sidecar mtime
+# --------------------------------------------------------------------------
+
+
+def _weak_head_handler(etag: str = '"v2"', length: int = 3):
+    """Server without Last-Modified: the freshness verdict is weak."""
+    calls: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append(request.method)
+        headers = {
+            "Content-Length": str(length),
+            "ETag": etag,
+            "Content-Type": "text/csv",
+        }
+        if request.method == "HEAD":
+            return httpx2.Response(200, headers=headers)
+        return httpx2.Response(200, content=b"x" * length, headers=headers)
+
+    return handler, calls
+
+
+def test_weak_freshness_hit_does_not_record_validators(tmp_path: Path):
+    """No Last-Modified, same size: the disk may hold an older version, so the
+    server's current ETag must not be attached to it."""
+    target = tmp_path / "data.bin"
+    target.write_bytes(b"abc")
+    _plain_sidecar(target)
+    handler, calls = _weak_head_handler(etag='"v2"')
+    client = _client(handler)
+
+    client.download_with_manifest(URL, target, **_kwargs())  # weak hit
+
+    assert "GET" not in calls
+    meta = _sidecar(target)["source_meta"]
+    assert "etag" not in meta and "last_modified" not in meta
+    assert meta["content_type"] == "text/csv"  # descriptive fields are still filled
+    assert meta["content_length"] == 3  # equals size_bytes
+    # Later the raw file goes away: the sidecar must not vouch for v2 by ETag.
+    target.unlink()
+    client.download_with_manifest(URL, target, **_kwargs())
+    assert calls.count("GET") == 1
+
+
+def test_weak_hit_skips_content_length_that_differs_from_size_bytes(tmp_path: Path):
+    target = tmp_path / "data.bin"
+    target.write_bytes(b"abc")
+    _plain_sidecar(target)
+    handler, _ = _weak_head_handler(length=10)
+    _client(handler).download_with_manifest(URL, target, check_size=False, **_kwargs())
+    meta = _sidecar(target)["source_meta"]
+    assert "content_length" not in meta and "etag" not in meta
+    assert meta["content_type"] == "text/csv"
+
+
+def test_weak_hit_ignores_callers_date_too(tmp_path: Path):
+    target = tmp_path / "data.bin"
+    target.write_bytes(b"abc")
+    _plain_sidecar(target)
+    handler, _ = _weak_head_handler()
+    _client(handler).download_with_manifest(
+        URL,
+        target,
+        source_modified=dt.datetime(2026, 12, 1, tzinfo=dt.UTC),
+        modified_source="api",
+        **_kwargs(),
+    )
+    meta = _sidecar(target)["source_meta"]
+    assert "last_modified" not in meta and "modified_source" not in meta
+
+
+@pytest.mark.anyio
+async def test_async_weak_hit_does_not_record_validators(tmp_path: Path):
+    target = tmp_path / "data.bin"
+    target.write_bytes(b"abc")
+    _plain_sidecar(target)
+    handler, _ = _weak_head_handler()
+    client = AsyncHttpClient(attempts=1, transport=httpx2.MockTransport(handler))
+    await client.download_with_manifest(URL, target, **_kwargs())
+    assert "etag" not in _sidecar(target)["source_meta"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_hit_survives_a_sidecar_that_cannot_be_written(tmp_path: Path):
+    target = _fresh_local_file(tmp_path)
+    _plain_sidecar(target)
+    handler, calls = _handler()
+    tmp_path.chmod(0o555)
+    try:
+        out = _client(handler).download_with_manifest(URL, target, **_kwargs())
+    finally:
+        tmp_path.chmod(0o755)
+    assert out == target and "GET" not in calls
+
+
+def test_mdtm_derived_date_is_not_relabelled_as_list(tmp_path: Path):
+    target = tmp_path / "f.bin"
+    target.write_bytes(b"abc")
+    _plain_sidecar(target)
+    path = manifest_sidecar_path(target)
+    data = json.loads(path.read_text())
+    data["source_meta"] = {"last_modified": "2016-04-25T10:00:00+00:00"}
+    path.write_text(json.dumps(data))
+    enrich_sidecar_source_meta(
+        target,
+        SourceMetadata(last_modified="2016-04-25T10:00:00Z", modified_source="list"),
+    )
+    assert read_sidecar_source_meta(target).modified_source is None  # type: ignore[union-attr]
+
+
+def test_enrich_keeps_the_sidecars_mtime(tmp_path: Path):
+    """The sidecar's mtime stays: "file newer than sidecar" checks still work."""
+    target = tmp_path / "f.bin"
+    target.write_bytes(b"abc")
+    _plain_sidecar(target)
+    path = manifest_sidecar_path(target)
+    old = 1_700_000_000
+    os.utime(path, (old, old))
+    path.chmod(0o644)
+    assert enrich_sidecar_source_meta(target, SourceMetadata(content_type="x/y"))
+    assert path.stat().st_mtime_ns == old * 1_000_000_000
+    assert path.stat().st_mode & 0o777 == 0o644
+    assert read_sidecar_source_meta(target).content_type == "x/y"  # type: ignore[union-attr]

@@ -1295,6 +1295,7 @@ class HttpClient:
                         _enrich_sidecar_from_head(
                             target,
                             head,
+                            ephemeral=ephemeral,
                             requested_url=_requested_url(url, params),
                             source_modified=source_modified,
                             modified_source=modified_source,
@@ -2390,6 +2391,7 @@ class AsyncHttpClient:
                         _enrich_sidecar_from_head(
                             target,
                             head,
+                            ephemeral=ephemeral,
                             requested_url=_requested_url(url, params),
                             source_modified=source_modified,
                             modified_source=modified_source,
@@ -2779,30 +2781,60 @@ def _enrich_sidecar(
     try:
         if enrich_sidecar_source_meta(target, source_meta):
             logger.debug(f"Enriched source metadata of {target.name}")
-    except OSError as exc:
-        logger.debug(f"Could not enrich the sidecar of {target.name}: {exc}")
+    except Exception as exc:
+        # The atomic write raises StorageError (not OSError) on a read-only disk
+        # or ENOSPC; a hit that returns early must never become fatal for it.
+        logger.warning(f"Could not enrich the sidecar of {target.name}: {exc}")
 
 
 def _enrich_sidecar_from_head(
     target: Path,
     head: httpx2.Response,
     *,
+    ephemeral: bool,
     requested_url: str,
     source_modified: dt.datetime | None,
     modified_source: str | None,
     logger: logging.Logger,
 ) -> None:
-    """Freshness hit: add what the ``HEAD`` taught to the existing sidecar."""
-    _enrich_sidecar(
-        target,
-        _source_meta_from_head(
-            head,
-            requested_url=requested_url,
-            source_modified=source_modified,
-            modified_source=modified_source,
-        ),
-        logger,
+    """Freshness hit: add what the ``HEAD`` taught to the existing sidecar.
+
+    With the raw file present the verdict can be weak (no ``Last-Modified``:
+    same size, or ``check_size=False``), and the disk may hold an older
+    version than the one the server describes now. Then only descriptive
+    fields are added (``content_type``, ``server_date``, ``requested_url``, and
+    ``content_length`` when it equals the recorded ``size_bytes``); validators
+    (``etag``, ``last_modified`` and the caller's date) are added only when
+    ``Last-Modified`` was compared. In the sidecar-only case the verdict is the
+    manifest's own, so everything is enriched.
+    """
+    meta = _source_meta_from_head(
+        head,
+        requested_url=requested_url,
+        source_modified=source_modified,
+        modified_source=modified_source,
     )
+    if not ephemeral and _iso_utc_or_none(head.headers.get("Last-Modified")) is None:
+        recorded_size = _recorded_size(target)
+        meta = dataclasses.replace(
+            meta,
+            etag=None,
+            last_modified=None,
+            modified_source=None if meta.last_modified else meta.modified_source,
+            content_length=(
+                meta.content_length if meta.content_length == recorded_size else None
+            ),
+        )
+    _enrich_sidecar(target, meta, logger)
+
+
+def _recorded_size(target: Path) -> int | None:
+    """``size_bytes`` of the sidecar next to ``target`` (``None`` if unreadable)."""
+    try:
+        payload = json.loads(manifest_sidecar_path(target).read_text(encoding="utf-8"))
+        return int(payload["size_bytes"])
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
 
 
 def _enrich_sidecar_from_outcome(

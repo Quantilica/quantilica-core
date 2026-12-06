@@ -21,9 +21,17 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - `source_meta` passa a ser gravado sempre que **algum** campo é conhecido (antes, só com `ETag` ou `Last-Modified`). O HTTP grava `content_type`, `content_length` (o tamanho total, também após retomada por `Range`), `server_date` e `requested_url`.
 - `source_meta.last_modified` é gravado em ISO 8601 UTC (`2026-12-06T09:30:00Z`) tanto no HTTP (antes, o cabeçalho cru em HTTP-date) quanto no FTP (antes `+00:00`). A leitura aceita as duas formas, e `DownloadManifest.read_json` devolve a string como está no arquivo.
 - `DownloadManifest.read_json` restaura todos os campos de `SourceMetadata` (antes perdia `published_at` e `expected_cadence`).
-- HTTP, acerto de frescor (arquivo em dia ou retenção só do sidecar) e acerto de CAS (`deduplicate_by_sha256`): em vez de retornar sem tocar no sidecar, completa o `source_meta` existente com o que o `HEAD` ou o `GET` descartado informou. `sha256`, `size_bytes` e o resto do manifesto não mudam; sem sidecar, nada é criado.
+- HTTP, acerto de frescor (arquivo em dia ou retenção só do sidecar) e acerto de CAS (`deduplicate_by_sha256`): em vez de retornar sem tocar no sidecar, completa o `source_meta` existente com o que o `HEAD` ou o `GET` descartado informou. `sha256`, `size_bytes` e o resto do manifesto não mudam; sem sidecar, nada é criado. Com o arquivo presente e o veredito fraco (o servidor não manda `Last-Modified`: tamanho igual, ou `check_size=False`), o disco pode guardar uma versão mais velha que a que o servidor descreve agora; então só entram campos descritivos (`content_type`, `server_date`, `requested_url` e `content_length` se igual ao `size_bytes`), nunca `etag`, `last_modified` nem a data do chamador. Um erro ao gravar (disco só de leitura, sem espaço) é registrado como aviso e não derruba o acerto.
+- O enriquecimento do sidecar preserva o `mtime` e as permissões que ele tinha (`trusted_sha256` e quem compara "arquivo mais novo que o sidecar" continuam valendo), e uma data já gravada sem procedência nunca é rotulada por uma fonte de menor precisão (`list`).
 - FTP, ramos "arquivo existente e atual" e "só sidecar atual": completam o sidecar com `MDTM` (`modified_source="mdtm"`) e `SIZE` (um `SIZE` extra só se o sidecar ainda não tem `content_length`), atomicamente.
+- FTP, retenção só do sidecar: a data gravada só é comparada por igualdade com o `MDTM` quando vem do próprio `MDTM` (`modified_source` `mdtm` ou ausente); data de catálogo, de `LIST` ou do chamador usa a regra do `fetched_at` (antes, nunca igualava e o arquivo era rebaixado a cada execução).
+- FTP: o `LIST` de reserva roda depois do `RETR`, em conexão à parte, e o `SIZE` do enriquecimento só é pedido uma vez por sidecar (nunca com `remote_size` do chamador; um servidor que recusa `SIZE` não paga `TYPE I` + `SIZE` a cada execução). Um erro no enriquecimento nunca vira rebaixa.
 - FTP: o `SIZE` do download passa a ser precedido de `TYPE I` (muitos servidores recusam `SIZE` em ASCII, e o `content_length` e o total do progresso ficavam vazios).
+
+### Limitações conhecidas
+
+- O enriquecimento lê e regrava o sidecar sem trava: se outro processo regrava o mesmo sidecar entre a leitura e a renomeação, a atualização mais lenta vence (perda de uma atualização). O efeito é só a ausência de campos descritivos, que a próxima passagem completa.
+- Cada enriquecimento é uma gravação atômica com `fsync` do sidecar; numa varredura de muitos arquivos que ainda não têm os campos, a primeira passagem concentra essas gravações (as seguintes não gravam nada, pois não há o que completar).
 
 ### Corrigido
 

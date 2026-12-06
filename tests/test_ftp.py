@@ -666,6 +666,103 @@ def test_old_ftp_sidecar_with_iso_plus_offset_still_loads(tmp_path: Path):
     )  # mesmo instante: rótulo preenchido
 
 
+def test_sidecar_with_non_mdtm_date_is_judged_by_fetched_at_not_equality(
+    tmp_path: Path,
+):
+    """Data do catálogo/LIST gravada: a igualdade com o MDTM nunca bateria e o
+    arquivo seria rebaixado para sempre."""
+    target = _sidecar_only(tmp_path)
+    sidecar = Path(str(target) + ".manifest.json")
+    data = json.loads(sidecar.read_text())
+    data["source_meta"] = {
+        "last_modified": "2026-11-30T00:00:00Z",
+        "modified_source": "catalogo",
+    }
+    sidecar.write_text(json.dumps(data))
+    fake = ProbeFTP(size=10, mdtm="213 20240101120000")
+    _fetch(_client(fake), target)
+    assert fake.retr_calls == 0
+
+
+def test_sidecar_with_mdtm_label_still_requires_equality(tmp_path: Path):
+    target = _sidecar_only(tmp_path)
+    fake = ProbeFTP(size=10, mdtm="213 20231231000000")  # diferente (mais velha)
+    _fetch(_client(fake), target)
+    assert fake.retr_calls == 1
+
+
+def test_enrichment_error_never_causes_a_redownload(tmp_path: Path, monkeypatch):
+    import quantilica.core.ftp as ftp_mod
+
+    target = tmp_path / "x.dbc"
+    _fetch(_client(ProbeFTP()), target)
+
+    def boom(**kwargs):
+        raise RuntimeError("enrichment broke")
+
+    monkeypatch.setattr(ftp_mod, "_ftp_source_meta", boom)
+    fake = ProbeFTP(mdtm="213 20200101000000")
+    _fetch(_client(fake), target)
+    assert fake.retr_calls == 0
+    # idem no ramo "só sidecar"
+    target.unlink()
+    fake = ProbeFTP(size=10)
+    _fetch(_client(fake), target)
+    assert fake.retr_calls == 0
+
+
+def test_size_is_not_asked_when_the_caller_passed_remote_size(tmp_path: Path):
+    target = tmp_path / "x.dbc"
+    _fetch(_client(ProbeFTP()), target)
+    _drop_source_meta(target)
+    fake = ProbeFTP(mdtm="213 20200101000000", size=99)
+    _fetch(_client(fake), target, remote_size=10)
+    assert "SIZE" not in fake.log and "TYPE I" not in fake.log
+    assert _meta(target)["content_length"] == 10
+
+
+def test_refused_size_is_not_repeated_every_run(tmp_path: Path):
+    target = tmp_path / "x.dbc"
+    _fetch(_client(ProbeFTP()), target)
+    _drop_source_meta(target)
+    refusing = dict(mdtm="213 20200101000000", size=ftplib.error_perm("550 no SIZE"))
+    first = ProbeFTP(**refusing)
+    _fetch(_client(first), target)
+    assert "SIZE" in first.log
+    assert "content_length" not in _meta(target)
+    second = ProbeFTP(**refusing)
+    _fetch(_client(second), target)
+    assert "SIZE" not in second.log and "TYPE I" not in second.log
+    assert second.retr_calls == 0
+
+
+def test_list_fallback_runs_after_the_download(tmp_path: Path):
+    """Um LIST que trava não pode impedir o download."""
+
+    class LoggedListFTP(ListFTP):
+        def retrlines(self, cmd, callback=None):
+            self.log.append("LIST")
+            return super().retrlines(cmd, callback)
+
+    fake = LoggedListFTP(
+        list_lines=["04-25-16  10:30AM       10 x.dbc"],
+        mdtm=ftplib.error_perm("500 no MDTM"),
+    )
+    target = tmp_path / "x.dbc"
+    _fetch(_client(fake), target)
+    assert fake.log.index("RETR") < fake.log.index("LIST")
+    assert _meta(target)["modified_source"] == "list"
+
+    class HangingListFTP(ListFTP):
+        def retrlines(self, cmd, callback=None):
+            raise TimeoutError("LIST hung")
+
+    target2 = tmp_path / "y.dbc"
+    fake2 = HangingListFTP(mdtm=ftplib.error_perm("500 no MDTM"))
+    _fetch(_client(fake2), target2)
+    assert target2.read_bytes() == b"helloworld"
+
+
 # ---------------------------------------------------------------------------
 # parse_ftp_list_line
 # ---------------------------------------------------------------------------

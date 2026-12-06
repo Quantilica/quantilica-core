@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import email.utils
 import json
@@ -849,8 +850,10 @@ def enrich_sidecar_source_meta(
     (an ``etag`` or ``last_modified`` already on file describes the bytes that
     are on disk, a newer one from the server might not). ``modified_source`` is
     filled only together with the date it describes: when the sidecar has no
-    ``last_modified`` or its ``last_modified`` is the very instant of
-    ``source_meta.last_modified``.
+    ``last_modified``, or its unlabelled ``last_modified`` is the very instant
+    of the incoming one and the incoming label is ``header`` or ``mdtm`` (a
+    lower-precision label such as ``list`` never relabels a recorded date).
+    The sidecar's mtime and permissions are kept as they were.
 
     Args:
         target: Path of the artifact (the sidecar is ``<target>.manifest.json``).
@@ -871,6 +874,9 @@ def enrich_sidecar_source_meta(
     current = payload.get("source_meta")
     merged: dict[str, Any] = dict(current) if isinstance(current, dict) else {}
     changed = False
+    # The date as it was before this call: a ``last_modified`` filled in this very
+    # loop is the incoming one, and its label always applies.
+    original_lm = merged.get("last_modified")
 
     for spec in fields(SourceMetadata):
         name = spec.name
@@ -878,7 +884,7 @@ def enrich_sidecar_source_meta(
         if new_value is None or merged.get(name) is not None:
             continue
         if name == "modified_source" and not _modified_source_applies(
-            merged.get("last_modified"), source_meta.last_modified
+            original_lm, source_meta.last_modified, new_value
         ):
             continue
         merged[name] = new_value
@@ -887,19 +893,38 @@ def enrich_sidecar_source_meta(
     if not changed:
         return False
     payload["source_meta"] = merged
+    try:
+        original = sidecar.stat()
+    except OSError:
+        original = None
     write_text_atomic(
         sidecar,
         json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True),
     )
+    if original is not None:
+        # The sidecar's age is evidence ("the file is newer than its sidecar":
+        # see ``trusted_sha256``); an enrichment is not a new capture, so the
+        # mtime (and the permissions the atomic rewrite would reset) stay.
+        with contextlib.suppress(OSError):
+            os.utime(sidecar, ns=(original.st_atime_ns, original.st_mtime_ns))
+            os.chmod(sidecar, original.st_mode & 0o7777)
     return True
 
 
-def _modified_source_applies(recorded: Any, incoming: str | None) -> bool:
+# Sources whose date a legacy (unlabelled) sidecar can be assumed to hold: it was
+# written from a server header or an MDTM. A lower-precision source (``list``,
+# ``nome``...) with the same instant must not relabel it.
+_LEGACY_LABELS = frozenset({ModifiedSource.HEADER.value, ModifiedSource.MDTM.value})
+
+
+def _modified_source_applies(
+    recorded: Any, incoming_date: str | None, label: Any = None
+) -> bool:
     """Whether a new ``modified_source`` describes the date on file."""
     if recorded is None:
         return True
-    if incoming is None:
+    if incoming_date is None or label not in _LEGACY_LABELS:
         return False
     old = parse_remote_datetime(recorded) if isinstance(recorded, str) else None
-    new = parse_remote_datetime(incoming)
+    new = parse_remote_datetime(incoming_date)
     return old is not None and new is not None and old == new

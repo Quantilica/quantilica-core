@@ -437,7 +437,8 @@ def _ftp_manifest_matches(
     - O tamanho remoto tem de ser conhecido e igual a ``size_bytes``.
     - A data remota tem de ser conhecida.
     - Se o manifesto traz o ``MDTM`` gravado pelo próprio FTP
-      (``source_meta.last_modified``), a data tem de ser **igual** (``!=``
+      (``source_meta.last_modified`` com ``modified_source`` ``mdtm`` ou
+      ausente; data de outra procedência não conta), a data tem de ser **igual** (``!=``
       baixa, também a mais velha: cópia que preserva o ``mtime`` antigo com
       conteúdo novo). A comparação é em segundos.
     - Se só há ``fetched_at`` (manifestos antigos), a data remota tem de ser
@@ -451,9 +452,15 @@ def _ftp_manifest_matches(
         remote_modified = remote_modified.replace(tzinfo=dt.UTC)
     remote_modified = remote_modified.replace(microsecond=0)
     source_meta = manifest.source_meta
+    # The recorded date is comparable by equality only when it came from the
+    # server's own MDTM (or predates the label, when MDTM was the only source).
+    # A catalogue, LIST or caller-supplied date would never equal the MDTM, and
+    # the file would be re-downloaded forever: those use the ``fetched_at`` rule.
     recorded = (
         parse_remote_datetime(source_meta.last_modified)
-        if source_meta is not None and source_meta.last_modified
+        if source_meta is not None
+        and source_meta.last_modified
+        and source_meta.modified_source in (None, ModifiedSource.MDTM.value)
         else None
     )
     if recorded is not None:
@@ -602,17 +609,43 @@ class FtpClient:
             url, target, remote_size=remote_size, remote_modified=remote_modified
         )[0]
 
-    def _enrich_sidecar(self, target: Path, source_meta: SourceMetadata) -> None:
-        """Fill the existing sidecar's absent ``source_meta``; never raises."""
-        if not has_source_metadata(source_meta):
-            return
+    def _enrich_sidecar(
+        self, target: Path, build: Callable[[], SourceMetadata]
+    ) -> None:
+        """Fill the existing sidecar's absent ``source_meta``; never raises.
+
+        ``build`` runs inside the guard too: an enrichment problem must never
+        turn a fresh file into a re-download.
+        """
         try:
-            if enrich_sidecar_source_meta(target, source_meta):
+            source_meta = build()
+            if has_source_metadata(source_meta) and enrich_sidecar_source_meta(
+                target, source_meta
+            ):
                 self.logger.debug("Enriched source metadata of %s", target.name)
         except Exception as exc:
-            self.logger.debug(
+            self.logger.warning(
                 "Could not enrich the sidecar of %s: %s", target.name, exc
             )
+
+    @staticmethod
+    def _size_to_record(
+        ftp: Any, url: str, target: Path, *, remote_size: int | None
+    ) -> int | None:
+        """``SIZE`` to enrich an existing sidecar with, or ``None`` (not asked).
+
+        Asked only once per sidecar: never when the caller passed
+        ``remote_size``, when there is no sidecar, when it already has a
+        ``content_length``, or when it was already enriched (it has a
+        ``modified_source``). The last rule is what stops a server that refuses
+        ``SIZE`` from costing ``TYPE I`` + ``SIZE`` on every run.
+        """
+        if remote_size is not None or not manifest_sidecar_path(target).exists():
+            return None
+        known = read_sidecar_source_meta(target)
+        if known is not None and (known.content_length or known.modified_source):
+            return None
+        return _query_size(ftp, url, binary=True)
 
     def download_with_manifest(
         self,
@@ -678,32 +711,36 @@ class FtpClient:
         ):
             # Freshness probe — any failure falls through to download.
             if not force and target.exists():
+                fresh: tuple[dt.datetime, int | None] | None = None
                 with contextlib.suppress(Exception):
                     with self._connected() as ftp:
                         remote_dt = _parse_mdtm(ftp.sendcmd(f"MDTM {url}"))
                         if remote_dt is None:
                             raise ValueError("unparseable MDTM reply")
                         if target.stat().st_mtime >= (remote_dt.timestamp() - 1):
-                            self.logger.debug("File is up to date: %s", target.name)
-                            size: int | None = None
-                            if manifest_sidecar_path(target).exists() and not (
-                                (known := read_sidecar_source_meta(target))
-                                and known.content_length
-                            ):
-                                size = _query_size(ftp, url, binary=True)
-                            self._enrich_sidecar(
-                                target,
-                                _ftp_source_meta(
-                                    mdtm=remote_dt,
-                                    listed=None,
-                                    size=size,
-                                    source_modified=source_modified,
-                                    modified_source=modified_source,
-                                    remote_modified=remote_modified,
-                                    remote_size=remote_size,
+                            fresh = (
+                                remote_dt,
+                                self._size_to_record(
+                                    ftp, url, target, remote_size=remote_size
                                 ),
                             )
-                            return target
+                if fresh is not None:
+                    # The verdict is out of the guard above: nothing the
+                    # enrichment does can make this file be downloaded again.
+                    self.logger.debug("File is up to date: %s", target.name)
+                    self._enrich_sidecar(
+                        target,
+                        lambda: _ftp_source_meta(
+                            mdtm=fresh[0],
+                            listed=None,
+                            size=fresh[1],
+                            source_modified=source_modified,
+                            modified_source=modified_source,
+                            remote_modified=remote_modified,
+                            remote_size=remote_size,
+                        ),
+                    )
+                    return target
             elif not force:
                 current, probed_size, probed_mdtm = self._sidecar_check(
                     url,
@@ -720,7 +757,7 @@ class FtpClient:
                     )
                     self._enrich_sidecar(
                         target,
-                        _ftp_source_meta(
+                        lambda: _ftp_source_meta(
                             mdtm=probed_mdtm,
                             listed=None,
                             size=probed_size,
@@ -742,13 +779,6 @@ class FtpClient:
                     for key in ("mdtm", "listed", "size"):
                         outcome.pop(key, None)
                     outcome["mdtm"] = _query_mdtm(ftp, url)
-                    if (
-                        outcome["mdtm"] is None
-                        and source_modified is None
-                        and remote_modified is None
-                    ):
-                        # Sem MDTM e sem data do chamador: tenta o LIST.
-                        outcome["listed"] = _query_list(ftp, url)
                     try:
                         # Total best-effort (SIZE pode não existir no servidor).
                         total = 0
@@ -780,6 +810,18 @@ class FtpClient:
                     outcome.update(sha256=sha256, size_bytes=size_bytes)
 
             self._retry(_attempt)
+
+            if (
+                outcome.get("mdtm") is None
+                and source_modified is None
+                and remote_modified is None
+            ):
+                # Sem MDTM e sem data do chamador: tenta o LIST, mas só depois do
+                # RETR e numa conexão à parte, para que um LIST que trava ou
+                # falha nunca impeça o download.
+                with contextlib.suppress(Exception):
+                    with self._connected() as ftp:
+                        outcome["listed"] = _query_list(ftp, url)
 
             if (mdtm := outcome.get("mdtm")) is not None:
                 # MDTM é UTC (RFC 3659): ``timestamp()`` de um datetime aware,
