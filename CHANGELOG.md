@@ -7,14 +7,16 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-06
+
 ### Adicionado
 
-- `quantilica.core.ledger`: as regras puras do ledger do ingest (sem banco e sem I/O), extraídas de `workers.ingest.lake_sync` para que a API do portal e os workers usem o mesmo código:
+- `quantilica.core.ledger`: regras puras (sem banco e sem I/O) de um registro de versões de arquivos brutos, para que quem grava e quem lê o registro escolham a mesma versão vigente:
   - `normalize_path` e `normalize_sha256`: caminho relativo do ledger (`/`, sem `..`, raiz ou unidade) e SHA-256 em minúsculas;
   - `select_current(versions, exclusions, *, self_selecting, order)`: a versão vigente de cada arquivo, devolvida em `Selection(current, excluded)`. Ordena da mais nova para a mais antiga por `observed_at` (hora do evento no cliente), com `created_at` na falta dela (ou só por `created_at`, com `order="created_at"`), e desempata pelo `id`. As exclusões `use_previous` e por caminho valem antes da escolha; a comum, depois; as fontes de seleção própria (`SELF_SELECTING_SOURCES`) mantêm todos os caminhos;
   - `Exclusions.build(...)`, `ShaExclusion`, `PathExclusion` e `applied_path_exclusions` para as duas tabelas de exclusão;
-  - `plan_signature` e `pairs_signature`: a assinatura do plano (SHA-256 da lista ordenada `caminho<TAB>sha256`), idêntica byte a byte à de `lake_plan` dos workers;
-  - `source_plan`, `plan_by_source` e `plan_across_sources`: assinatura, contagem, bytes, versões sem tamanho e exclusões de cada fonte (as chaves de `lake-plan --json`). `plan_across_sources` reproduz a escolha conjunta do `lake-plan` sem filtro, em que um caminho presente em duas fontes fica com a da versão mais nova.
+  - `plan_signature` e `pairs_signature`: a assinatura do plano (SHA-256 da lista ordenada `caminho<TAB>sha256`), estável entre implementações;
+  - `source_plan`, `plan_by_source` e `plan_across_sources`: assinatura, contagem, bytes, versões sem tamanho e exclusões de cada fonte. `plan_across_sources` faz a escolha conjunta de todas as fontes, em que um caminho presente em duas fontes fica com a da versão mais nova.
 - `SourceMetadata` ganha campos opcionais (todos `None` por padrão; sidecars antigos continuam carregando): `content_type`, `content_length` (inteiro, como o servidor informou: `Content-Length` ou `SIZE`), `requested_url` (a URL pedida; `DownloadManifest.url` segue sendo a final, depois dos redirecionamentos), `server_date` (cabeçalho HTTP `Date`) e `modified_source`, a procedência de `last_modified`. O enum `ModifiedSource` lista os valores (`header`, `mdtm`, `list`, `api`, `catalogo`, `nome`, `coleta`); o campo é texto livre, então um valor novo de outro escritor é lido sem perda. Com `last_modified` vazio, `modified_source` diz por que não há data (por exemplo `coleta`: o servidor não informa nada).
 - `SourceMetadata.last_modified_at`: `last_modified` como `datetime` UTC (aceita ISO 8601 e HTTP-date).
 - `enrich_sidecar_source_meta(target, source_meta)` e `read_sidecar_source_meta(target)`: completam o `source_meta` de um sidecar existente editando o JSON cru (nenhuma outra chave muda), de forma atômica (arquivo temporário e renomeação) e só quando algo muda. Só preenchem campo ausente; valor já gravado nunca é sobrescrito.
