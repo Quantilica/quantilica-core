@@ -1,0 +1,643 @@
+{
+ "gerado_com": "workers.ingest.lake_sync (lake_plan, _latest_versions, _applied_path_exclusions, _relative_path), SELF_SELECTING_SOURCES={'propria'}",
+ "self_selecting": [
+  "propria"
+ ],
+ "versions": [
+  {
+   "id": 1,
+   "source_id": "a",
+   "original_path": "a/d/arquivo@20260101.csv",
+   "sha256": "f55ff16f66f43360266b95db6f8fec01d76031054306ae4a4b380598f6cfd114",
+   "url": "",
+   "created_at": "2026-01-01T00:00:00+00:00",
+   "size_bytes": 12
+  },
+  {
+   "id": 2,
+   "source_id": "a",
+   "original_path": "a/d/arquivo@20260201.csv",
+   "sha256": "2c3a4249d77070058649dbd822dcaf7957586fce428cfb2ca88b94741eda8b07",
+   "url": "",
+   "created_at": "2026-01-02T00:00:00+00:00",
+   "size_bytes": 12
+  },
+  {
+   "id": 3,
+   "source_id": "a",
+   "original_path": "a/d/fixo.csv",
+   "sha256": "3f524cdc07a11d7c6220bdb049fe8dd41b27483c96cc59b581e022d547290d69",
+   "url": "",
+   "created_at": "2026-01-01T00:00:00+00:00",
+   "size_bytes": 12
+  },
+  {
+   "id": 4,
+   "source_id": "a",
+   "original_path": "a/d/fixo.csv",
+   "sha256": "e4ab4e3b1493d5a997b4e51cdefbaa10570ef3ea9432bd72e7b6a89654ceb7f6",
+   "url": "",
+   "created_at": "2026-01-03T00:00:00+00:00",
+   "size_bytes": 12
+  },
+  {
+   "id": 5,
+   "source_id": "a",
+   "original_path": "a/d/fixo.csv",
+   "sha256": "625E0F649DE27800FC3BCF4C118EF79F69DCB762C2E73FBB1CFCE0E7A86F6B80",
+   "url": "",
+   "created_at": "2026-01-03T00:00:00+00:00",
+   "size_bytes": 12
+  },
+  {
+   "id": 6,
+   "source_id": "a",
+   "original_path": "a/d/mes@20261026.zip",
+   "sha256": "283802e3a65b7714fcafeb45c9aba4aa33a3b2a111b68b73cbcf5853f6999932",
+   "url": "",
+   "created_at": "2026-01-01T00:00:00+00:00",
+   "size_bytes": 15
+  },
+  {
+   "id": 7,
+   "source_id": "a",
+   "original_path": "a/d/mes@20261123.zip",
+   "sha256": "0c80d0b0ac8c35a9568ec5eeba08ce60af9094e0aa9576379ada706005cb1493",
+   "url": "",
+   "created_at": "2026-01-02T00:00:00+00:00",
+   "size_bytes": 15
+  },
+  {
+   "id": 8,
+   "source_id": "a",
+   "original_path": "a/d/ruim.csv",
+   "sha256": "9b4e601776d0db42f817ceee2ac559788b537ef9ae59509fe69627454145332e",
+   "url": "",
+   "created_at": "2026-01-04T00:00:00+00:00",
+   "size_bytes": 14
+  },
+  {
+   "id": 9,
+   "source_id": "a",
+   "original_path": "a/d/mes2@20260101.csv",
+   "sha256": "728af9db9bcf8543bafe4ae62644e0ce2ae96012194017b2105bf9e4352d7209",
+   "url": "",
+   "created_at": "2026-01-01T00:00:00+00:00",
+   "size_bytes": 15
+  },
+  {
+   "id": 10,
+   "source_id": "a",
+   "original_path": "a/d/mes2@20260201.csv",
+   "sha256": "934d4f58a53ad6c2a1ba8be28fad01ee25b2515ac410bbb70a6f85f86be4f64c",
+   "url": "",
+   "created_at": "2026-01-02T00:00:00+00:00",
+   "size_bytes": 15
+  },
+  {
+   "id": 11,
+   "source_id": "a",
+   "original_path": "a\\win\\f.csv",
+   "sha256": "823a3180dad3c9c3c4dea43ab2baf9f04bac9c3a7711745ff5f702551496d735",
+   "url": "",
+   "created_at": "2026-01-05T00:00:00+00:00",
+   "size_bytes": 13
+  },
+  {
+   "id": 12,
+   "source_id": "a",
+   "original_path": " a/espaco.csv ",
+   "sha256": "f54344a0d2ec50a9cbdf6f91af95f9d69d729e839de4f24164952b7d59d4d7ba",
+   "url": "",
+   "created_at": "2026-01-05T01:00:00+00:00",
+   "size_bytes": 13
+  },
+  {
+   "id": 13,
+   "source_id": "a",
+   "original_path": "a/d/sem-carimbo.csv",
+   "sha256": "e0b9a8799f32453a478c9122f8b83cee68e16db18f493ac81bc1d474594b5df4",
+   "url": "",
+   "created_at": "2026-01-01T00:00:00+00:00",
+   "size_bytes": 12
+  },
+  {
+   "id": 14,
+   "source_id": "a",
+   "original_path": "a/d/sem-carimbo@20260301.csv",
+   "sha256": "177715c709eb2e008de7ad6699d19fc5a7b519d39e7d0af713bac457293246e5",
+   "url": "",
+   "created_at": "2026-01-06T00:00:00+00:00",
+   "size_bytes": 13
+  },
+  {
+   "id": 15,
+   "source_id": "a",
+   "original_path": "a/d/sem-tamanho.csv",
+   "sha256": "56af4bde70a47ae7d0f1ebb30e45ed336165d5c9ec00ba9a92311e33a4256d74",
+   "url": "",
+   "created_at": "2026-01-06T00:00:00+00:00",
+   "size_bytes": null
+  },
+  {
+   "id": 16,
+   "source_id": "a",
+   "original_path": "a/d/pc@1.csv",
+   "sha256": "c175967d1a5c35de4ee00fcf997f9fb94a09de9b90c18f4319f7640dddc308aa",
+   "url": "",
+   "created_at": "2026-01-01T00:00:00+00:00",
+   "size_bytes": 13
+  },
+  {
+   "id": 17,
+   "source_id": "a",
+   "original_path": "a/d/pc@1.csv",
+   "sha256": "421ccb9b09395179fb7f86c5932843ebe95e906dc8be34d7576e3a0d8765c798",
+   "url": "",
+   "created_at": "2026-01-07T00:00:00+00:00",
+   "size_bytes": 13
+  },
+  {
+   "id": 18,
+   "source_id": "a",
+   "original_path": "a/d/outra-pasta/x.csv",
+   "sha256": "1dd14ffc3c3045741a5e1821fcaefe7bc9833e0242051ff67053638040cb9b02",
+   "url": "",
+   "created_at": "2026-01-01T00:00:00+00:00",
+   "size_bytes": 12
+  },
+  {
+   "id": 19,
+   "source_id": "a",
+   "original_path": "a/e/x.csv",
+   "sha256": "5312fb609f60384731fcfcb95deef3602239bf61f865a07bd8e08d818d22e9fa",
+   "url": "",
+   "created_at": "2026-01-01T00:00:00+00:00",
+   "size_bytes": 12
+  },
+  {
+   "id": 20,
+   "source_id": "a",
+   "original_path": "a/d/x.csv.gz",
+   "sha256": "2ed534af191bc3baaf1e09263808bf1bdd68db6241bd8f81e2bb014653dcbb36",
+   "url": "",
+   "created_at": "2026-01-01T00:00:00+00:00",
+   "size_bytes": 12
+  },
+  {
+   "id": 21,
+   "source_id": "b",
+   "original_path": "b/d/rep@20250520.zip",
+   "sha256": "ca27e538f3b183aad14e8076310781edf50ef2b2e2cf546dbe8751ed6bf4daad",
+   "url": "",
+   "created_at": "2026-01-01T00:00:00+00:00",
+   "size_bytes": 13
+  },
+  {
+   "id": 22,
+   "source_id": "b",
+   "original_path": "b/d/rep2@20250520.zip",
+   "sha256": "ca27e538f3b183aad14e8076310781edf50ef2b2e2cf546dbe8751ed6bf4daad",
+   "url": "",
+   "created_at": "2026-01-02T00:00:00+00:00",
+   "size_bytes": 13
+  },
+  {
+   "id": 23,
+   "source_id": "b",
+   "original_path": "b/d/unico.csv",
+   "sha256": "0bfe935e70c321c7ca3afc75ce0d0ca2f98b5422e008bb31c00c6d7f1f1c0ad6",
+   "url": "",
+   "created_at": "2026-01-01T00:00:00+00:00",
+   "size_bytes": 11
+  },
+  {
+   "id": 24,
+   "source_id": "c",
+   "original_path": "c/d/tudo.csv",
+   "sha256": "d0f631ca1ddba8db3bcfcb9e057cdc98d0379f1bee00e75a545147a27dadd982",
+   "url": "",
+   "created_at": "2026-01-01T00:00:00+00:00",
+   "size_bytes": 12
+  },
+  {
+   "id": 25,
+   "source_id": "vazio",
+   "original_path": "vazio/d/z.csv",
+   "sha256": "594e519ae499312b29433b7dd8a97ff068defcba9755b6d5d00e84c524d67b06",
+   "url": "",
+   "created_at": "2026-01-01T00:00:00+00:00",
+   "size_bytes": 11
+  },
+  {
+   "id": 26,
+   "source_id": "d1",
+   "original_path": "dd/shared@20260101.csv",
+   "sha256": "e8bc163c82eee18733288c7d4ac636db3a6deb013ef2d37b68322be20edc45cc",
+   "url": "",
+   "created_at": "2026-01-01T00:00:00+00:00",
+   "size_bytes": 12
+  },
+  {
+   "id": 27,
+   "source_id": "d1",
+   "original_path": "d1/own.csv",
+   "sha256": "2352da7280f1decc3acf1ba84eb945c9fc2b7b541094e1d0992dbffd1b6664cc",
+   "url": "",
+   "created_at": "2026-01-01T00:00:00+00:00",
+   "size_bytes": 12
+  },
+  {
+   "id": 28,
+   "source_id": "d2",
+   "original_path": "dd/shared@20260101.csv",
+   "sha256": "ad328846aa18b32a335816374511cac1063c704b8c57999e51da9f908290a7a4",
+   "url": "",
+   "created_at": "2026-01-03T00:00:00+00:00",
+   "size_bytes": 12
+  },
+  {
+   "id": 29,
+   "source_id": "propria",
+   "original_path": "propria/d/a@20250101.csv",
+   "sha256": "87ac6601c0561f7be62affaf4986167498d5db309c498bcddd649fbf62e6bcd5",
+   "url": "https://dados.example.invalid/dataset/x/resource/aaaaaaaa-1111-2222-3333-444444444444/download/t.csv",
+   "created_at": "2026-01-01T00:00:00+00:00",
+   "size_bytes": 16
+  },
+  {
+   "id": 30,
+   "source_id": "propria",
+   "original_path": "propria/d/a-novo@20260101.csv",
+   "sha256": "98b973a5ad061407c8a8eb50f5a64050f31ee2aa347bfda94f48703e4a3833be",
+   "url": "https://dados.example.invalid/dataset/x/resource/aaaaaaaa-1111-2222-3333-444444444444/download/t.csv",
+   "created_at": "2026-01-02T00:00:00+00:00",
+   "size_bytes": 16
+  },
+  {
+   "id": 31,
+   "source_id": "propria",
+   "original_path": "propria/d/b@20250101.csv",
+   "sha256": "2e3b3f1dd56b4a9c72e8b718f0c00f1287b16fd3e8df084435c3f948a8312c32",
+   "url": "https://dados.example.invalid/dataset/x/resource/bbbbbbbb-1111-2222-3333-444444444444/download/t.csv",
+   "created_at": "2026-01-01T00:00:00+00:00",
+   "size_bytes": 16
+  },
+  {
+   "id": 32,
+   "source_id": "propria",
+   "original_path": "propria/d/c@20250101.csv",
+   "sha256": "e2c0d25c75d13a5ec9b95d85aa65355e87a44c16ab66e65c51839329e82f9446",
+   "url": "",
+   "created_at": "2026-01-01T00:00:00+00:00",
+   "size_bytes": 16
+  },
+  {
+   "id": 33,
+   "source_id": "propria",
+   "original_path": "propria/d/c@20260101.csv",
+   "sha256": "842163cff2181ff50e048ed73262a89fcaa9f0ee49ca8d03deadd1f51227e59b",
+   "url": "",
+   "created_at": "2026-01-02T00:00:00+00:00",
+   "size_bytes": 16
+  },
+  {
+   "id": 34,
+   "source_id": "propria",
+   "original_path": "propria/d/d@20250101.csv",
+   "sha256": "124f34cdf73f4e38de818c5d9868b0ee9779acf1b1eb477dc273ae809f7ff1f6",
+   "url": "https://h.invalid/p/",
+   "created_at": "2026-01-01T00:00:00+00:00",
+   "size_bytes": 16
+  },
+  {
+   "id": 35,
+   "source_id": "propria",
+   "original_path": "propria/d/d@20260101.csv",
+   "sha256": "d4d84c8171e65e3cbbd85b66c71827238ff6933cfdddc18ce2e086e84bb9ea68",
+   "url": "https://H.invalid/p?x=1",
+   "created_at": "2026-01-02T00:00:00+00:00",
+   "size_bytes": 16
+  }
+ ],
+ "sha_exclusions": [
+  {
+   "sha256": "9b4e601776d0db42f817ceee2ac559788b537ef9ae59509fe69627454145332e",
+   "use_previous": false,
+   "reason": "corrompido"
+  },
+  {
+   "sha256": "934d4f58a53ad6c2a1ba8be28fad01ee25b2515ac410bbb70a6f85f86be4f64c",
+   "use_previous": false,
+   "reason": "quebrado"
+  },
+  {
+   "sha256": "d0f631ca1ddba8db3bcfcb9e057cdc98d0379f1bee00e75a545147a27dadd982",
+   "use_previous": false,
+   "reason": "ruim"
+  },
+  {
+   "sha256": "98b973a5ad061407c8a8eb50f5a64050f31ee2aa347bfda94f48703e4a3833be",
+   "use_previous": false,
+   "reason": "x"
+  },
+  {
+   "sha256": "842163cff2181ff50e048ed73262a89fcaa9f0ee49ca8d03deadd1f51227e59b",
+   "use_previous": false,
+   "reason": "y"
+  },
+  {
+   "sha256": "d4d84c8171e65e3cbbd85b66c71827238ff6933cfdddc18ce2e086e84bb9ea68",
+   "use_previous": false,
+   "reason": "z"
+  },
+  {
+   "sha256": "0c80d0b0ac8c35a9568ec5eeba08ce60af9094e0aa9576379ada706005cb1493",
+   "use_previous": true,
+   "reason": "geracao antiga recolocada"
+  },
+  {
+   "sha256": "594e519ae499312b29433b7dd8a97ff068defcba9755b6d5d00e84c524d67b06",
+   "use_previous": true,
+   "reason": "prev"
+  }
+ ],
+ "path_exclusions": [
+  {
+   "original_path": "b/d/rep2@20250520.zip",
+   "sha256": "ca27e538f3b183aad14e8076310781edf50ef2b2e2cf546dbe8751ed6bf4daad",
+   "reason": "republicado"
+  },
+  {
+   "original_path": "a/d/pc@1.csv",
+   "sha256": "421ccb9b09395179fb7f86c5932843ebe95e906dc8be34d7576e3a0d8765c798",
+   "reason": "caminho"
+  }
+ ],
+ "expected": {
+  "per_source": {
+   "a": {
+    "signature": "6b76f11dd485df530f900c6a91bcef37187461f3ff3396880e52cacacf641db7",
+    "count": 11,
+    "size_bytes": 127,
+    "without_size": 1,
+    "excluded": 2,
+    "path_excluded": 1
+   },
+   "b": {
+    "signature": "d2536afe4fb15f9e54d70e5caf30996fb9820d324db049e8865980b73d7c101a",
+    "count": 2,
+    "size_bytes": 24,
+    "without_size": 0,
+    "excluded": 0,
+    "path_excluded": 1
+   },
+   "c": {
+    "signature": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "count": 0,
+    "size_bytes": 0,
+    "without_size": 0,
+    "excluded": 1,
+    "path_excluded": 0
+   },
+   "d1": {
+    "signature": "dde31749a760586f0b7c7e92b940487f18a0db367f6b15211f1b500e5b5fe6dd",
+    "count": 2,
+    "size_bytes": 24,
+    "without_size": 0,
+    "excluded": 0,
+    "path_excluded": 0
+   },
+   "d2": {
+    "signature": "100aa8de9f14af819631ed0ada841ad046499dfea215c41e69f2140ad754422b",
+    "count": 1,
+    "size_bytes": 12,
+    "without_size": 0,
+    "excluded": 0,
+    "path_excluded": 0
+   },
+   "propria": {
+    "signature": "1a8954b71f8acf82472d94d145ab97a16e5c39ed3a96c8a072265ada0cb42529",
+    "count": 1,
+    "size_bytes": 16,
+    "without_size": 0,
+    "excluded": 3,
+    "path_excluded": 0
+   },
+   "vazio": {
+    "signature": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "count": 0,
+    "size_bytes": 0,
+    "without_size": 0,
+    "excluded": 0,
+    "path_excluded": 0
+   }
+  },
+  "all_sources": {
+   "a": {
+    "signature": "6b76f11dd485df530f900c6a91bcef37187461f3ff3396880e52cacacf641db7",
+    "count": 11,
+    "size_bytes": 127,
+    "without_size": 1,
+    "excluded": 2,
+    "path_excluded": 1
+   },
+   "b": {
+    "signature": "d2536afe4fb15f9e54d70e5caf30996fb9820d324db049e8865980b73d7c101a",
+    "count": 2,
+    "size_bytes": 24,
+    "without_size": 0,
+    "excluded": 0,
+    "path_excluded": 1
+   },
+   "c": {
+    "signature": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "count": 0,
+    "size_bytes": 0,
+    "without_size": 0,
+    "excluded": 1,
+    "path_excluded": 0
+   },
+   "d1": {
+    "signature": "8587b0307bb8ffe79e50cdb1e670725a056666f17a8c5fdcc786019b5078d38c",
+    "count": 1,
+    "size_bytes": 12,
+    "without_size": 0,
+    "excluded": 0,
+    "path_excluded": 0
+   },
+   "d2": {
+    "signature": "100aa8de9f14af819631ed0ada841ad046499dfea215c41e69f2140ad754422b",
+    "count": 1,
+    "size_bytes": 12,
+    "without_size": 0,
+    "excluded": 0,
+    "path_excluded": 0
+   },
+   "propria": {
+    "signature": "1a8954b71f8acf82472d94d145ab97a16e5c39ed3a96c8a072265ada0cb42529",
+    "count": 1,
+    "size_bytes": 16,
+    "without_size": 0,
+    "excluded": 3,
+    "path_excluded": 0
+   }
+  },
+  "latest": {
+   "a": [
+    [
+     "a/d/arquivo@20260201.csv",
+     "2c3a4249d77070058649dbd822dcaf7957586fce428cfb2ca88b94741eda8b07"
+    ],
+    [
+     "a/d/fixo.csv",
+     "625e0f649de27800fc3bcf4c118ef79f69dcb762c2e73fbb1cfce0e7a86f6b80"
+    ],
+    [
+     "a/d/mes2@20260201.csv",
+     "934d4f58a53ad6c2a1ba8be28fad01ee25b2515ac410bbb70a6f85f86be4f64c"
+    ],
+    [
+     "a/d/mes@20261026.zip",
+     "283802e3a65b7714fcafeb45c9aba4aa33a3b2a111b68b73cbcf5853f6999932"
+    ],
+    [
+     "a/d/outra-pasta/x.csv",
+     "1dd14ffc3c3045741a5e1821fcaefe7bc9833e0242051ff67053638040cb9b02"
+    ],
+    [
+     "a/d/pc@1.csv",
+     "c175967d1a5c35de4ee00fcf997f9fb94a09de9b90c18f4319f7640dddc308aa"
+    ],
+    [
+     "a/d/ruim.csv",
+     "9b4e601776d0db42f817ceee2ac559788b537ef9ae59509fe69627454145332e"
+    ],
+    [
+     "a/d/sem-carimbo@20260301.csv",
+     "177715c709eb2e008de7ad6699d19fc5a7b519d39e7d0af713bac457293246e5"
+    ],
+    [
+     "a/d/sem-tamanho.csv",
+     "56af4bde70a47ae7d0f1ebb30e45ed336165d5c9ec00ba9a92311e33a4256d74"
+    ],
+    [
+     "a/d/x.csv.gz",
+     "2ed534af191bc3baaf1e09263808bf1bdd68db6241bd8f81e2bb014653dcbb36"
+    ],
+    [
+     "a/e/x.csv",
+     "5312fb609f60384731fcfcb95deef3602239bf61f865a07bd8e08d818d22e9fa"
+    ],
+    [
+     "a/espaco.csv",
+     "f54344a0d2ec50a9cbdf6f91af95f9d69d729e839de4f24164952b7d59d4d7ba"
+    ],
+    [
+     "a/win/f.csv",
+     "823a3180dad3c9c3c4dea43ab2baf9f04bac9c3a7711745ff5f702551496d735"
+    ]
+   ],
+   "b": [
+    [
+     "b/d/rep@20250520.zip",
+     "ca27e538f3b183aad14e8076310781edf50ef2b2e2cf546dbe8751ed6bf4daad"
+    ],
+    [
+     "b/d/unico.csv",
+     "0bfe935e70c321c7ca3afc75ce0d0ca2f98b5422e008bb31c00c6d7f1f1c0ad6"
+    ]
+   ],
+   "c": [
+    [
+     "c/d/tudo.csv",
+     "d0f631ca1ddba8db3bcfcb9e057cdc98d0379f1bee00e75a545147a27dadd982"
+    ]
+   ],
+   "d1": [
+    [
+     "d1/own.csv",
+     "2352da7280f1decc3acf1ba84eb945c9fc2b7b541094e1d0992dbffd1b6664cc"
+    ],
+    [
+     "dd/shared@20260101.csv",
+     "e8bc163c82eee18733288c7d4ac636db3a6deb013ef2d37b68322be20edc45cc"
+    ]
+   ],
+   "d2": [
+    [
+     "dd/shared@20260101.csv",
+     "ad328846aa18b32a335816374511cac1063c704b8c57999e51da9f908290a7a4"
+    ]
+   ],
+   "propria": [
+    [
+     "propria/d/a-novo@20260101.csv",
+     "98b973a5ad061407c8a8eb50f5a64050f31ee2aa347bfda94f48703e4a3833be"
+    ],
+    [
+     "propria/d/b@20250101.csv",
+     "2e3b3f1dd56b4a9c72e8b718f0c00f1287b16fd3e8df084435c3f948a8312c32"
+    ],
+    [
+     "propria/d/c@20260101.csv",
+     "842163cff2181ff50e048ed73262a89fcaa9f0ee49ca8d03deadd1f51227e59b"
+    ],
+    [
+     "propria/d/d@20260101.csv",
+     "d4d84c8171e65e3cbbd85b66c71827238ff6933cfdddc18ce2e086e84bb9ea68"
+    ]
+   ],
+   "vazio": []
+  },
+  "applied": {
+   "a": [
+    {
+     "path": "a/d/pc@1.csv",
+     "sha256": "421ccb9b09395179fb7f86c5932843ebe95e906dc8be34d7576e3a0d8765c798",
+     "reason": "caminho",
+     "source_id": "a"
+    }
+   ],
+   "b": [
+    {
+     "path": "b/d/rep2@20250520.zip",
+     "sha256": "ca27e538f3b183aad14e8076310781edf50ef2b2e2cf546dbe8751ed6bf4daad",
+     "reason": "republicado",
+     "source_id": "b"
+    }
+   ],
+   "c": [],
+   "d1": [],
+   "d2": [],
+   "propria": [],
+   "vazio": []
+  },
+  "unknown": {
+   "signature": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "count": 0,
+   "size_bytes": 0,
+   "without_size": 0,
+   "excluded": 0,
+   "path_excluded": 0
+  },
+  "relative_path": {
+   "a/b.csv": "a/b.csv",
+   " a\\b\\c.csv ": "a/b/c.csv",
+   "./x/y": "x/y",
+   "x//y": "x/y",
+   "a/./b": "a/b",
+   "x/": "x",
+   "/abs": null,
+   "": null,
+   "   ": null,
+   "a/../b": null,
+   "..": null,
+   "C:/x": null,
+   "c:\\x": null,
+   "a\u0000b": null,
+   "a/b:c": "a/b:c",
+   "é/ç.csv": "é/ç.csv"
+  }
+ }
+}

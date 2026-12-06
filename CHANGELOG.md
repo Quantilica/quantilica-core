@@ -7,6 +7,15 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Adicionado
+
+- `quantilica.core.ledger`: as regras puras do ledger do ingest (sem banco e sem I/O), extraídas de `workers.ingest.lake_sync` para que a API do portal e os workers usem o mesmo código:
+  - `normalize_path` e `normalize_sha256`: caminho relativo do ledger (`/`, sem `..`, raiz ou unidade) e SHA-256 em minúsculas;
+  - `select_current(versions, exclusions, *, self_selecting, order)`: a versão vigente de cada arquivo, devolvida em `Selection(current, excluded)`. Ordena da mais nova para a mais antiga por `observed_at` (hora do evento no cliente), com `created_at` na falta dela (ou só por `created_at`, com `order="created_at"`), e desempata pelo `id`. As exclusões `use_previous` e por caminho valem antes da escolha; a comum, depois; as fontes de seleção própria (`SELF_SELECTING_SOURCES`) mantêm todos os caminhos;
+  - `Exclusions.build(...)`, `ShaExclusion`, `PathExclusion` e `applied_path_exclusions` para as duas tabelas de exclusão;
+  - `plan_signature` e `pairs_signature`: a assinatura do plano (SHA-256 da lista ordenada `caminho<TAB>sha256`), idêntica byte a byte à de `lake_plan` dos workers;
+  - `source_plan`, `plan_by_source` e `plan_across_sources`: assinatura, contagem, bytes, versões sem tamanho e exclusões de cada fonte (as chaves de `lake-plan --json`). `plan_across_sources` reproduz a escolha conjunta do `lake-plan` sem filtro, em que um caminho presente em duas fontes fica com a da versão mais nova.
+
 ## [0.28.2] - 2026-12-02
 
 ### Corrigido
