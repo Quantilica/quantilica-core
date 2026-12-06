@@ -477,6 +477,9 @@ def test_download_records_mdtm_size_and_provenance(tmp_path: Path):
     }
 
 
+@pytest.mark.skipif(
+    not hasattr(__import__("time"), "tzset"), reason="time.tzset só existe em POSIX"
+)
 def test_mdtm_is_utc_not_local_time(tmp_path: Path, monkeypatch):
     """O MDTM é UTC (RFC 3659): o mtime do arquivo não depende do fuso local."""
     import time
