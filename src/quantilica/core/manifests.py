@@ -8,7 +8,8 @@ import json
 import logging
 import os
 import re
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field, fields, replace
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -39,15 +40,96 @@ class ContentFingerprint:
     geographic_extent: list[str] | None = None
 
 
+class ModifiedSource(StrEnum):
+    """Where ``SourceMetadata.last_modified`` came from (its provenance).
+
+    The field is stored as a plain string, so a value outside this set (from a
+    newer writer) is read back untouched.
+    """
+
+    HEADER = "header"
+    """HTTP ``Last-Modified`` response header."""
+    MDTM = "mdtm"
+    """FTP ``MDTM`` reply (RFC 3659, UTC, second precision)."""
+    LIST = "list"
+    """FTP ``LIST`` line: minute or day precision, the server's wall clock with
+    an unknown timezone (recorded as if it were UTC)."""
+    API = "api"
+    """A date the source's API or metadata endpoint reports for the resource."""
+    CATALOGO = "catalogo"
+    """A date taken from the source's catalog (e.g. a dataset index)."""
+    NOME = "nome"
+    """A date carried by the file name (e.g. an ``@YYYYMMDD`` stamp)."""
+    COLETA = "coleta"
+    """The source reports nothing: the collection time stands in for it."""
+
+
 @dataclass(frozen=True)
 class SourceMetadata:
-    """Metadata reported by the upstream source about the resource."""
+    """Metadata reported by the upstream source about the resource.
+
+    Every field is optional; ``None`` means "not known / not reported".
+    ``last_modified`` and ``server_date`` are ISO 8601 UTC strings
+    (``2026-12-06T09:30:00Z``). Sidecars written by older versions may hold
+    an HTTP-date (RFC 1123) in ``last_modified``; readers accept both, see
+    :func:`~quantilica.core.manifests.parse_remote_datetime`.
+    """
 
     etag: str | None = None
+    # When the source says the content last changed (see ``modified_source``).
     last_modified: str | None = None
     published_at: str | None = None
     # Expected update cadence: daily, weekly, monthly, quarterly, yearly...
     expected_cadence: str | None = None
+    # ``Content-Type`` reported by the server (HTTP).
+    content_type: str | None = None
+    # Size in bytes as the server reported it (``Content-Length`` / FTP ``SIZE``).
+    content_length: int | None = None
+    # The URL the caller asked for; ``DownloadManifest.url`` is the final one
+    # (after redirects).
+    requested_url: str | None = None
+    # The server's own clock at response time (HTTP ``Date`` header).
+    server_date: str | None = None
+    # Provenance of ``last_modified``: a :class:`ModifiedSource` value. With
+    # ``last_modified`` empty it states why there is no date (e.g. ``coleta``).
+    modified_source: str | None = None
+
+    @property
+    def last_modified_at(self) -> dt.datetime | None:
+        """``last_modified`` as an aware UTC datetime (``None`` if unknown)."""
+        return parse_remote_datetime(self.last_modified)
+
+
+def source_metadata_from_dict(raw: Any) -> SourceMetadata | None:
+    """Rebuild a :class:`SourceMetadata` from its JSON object, leniently.
+
+    Unknown keys are ignored and malformed values become ``None``, so a
+    sidecar from an older or newer writer always loads. Returns ``None`` when
+    ``raw`` is not an object.
+    """
+    if not isinstance(raw, dict):
+        return None
+    values: dict[str, Any] = {}
+    for spec in fields(SourceMetadata):
+        value = raw.get(spec.name)
+        if value is None:
+            continue
+        if spec.name == "content_length":
+            try:
+                value = int(value)
+            except (TypeError, ValueError):
+                continue
+        elif not isinstance(value, str):
+            continue
+        values[spec.name] = value
+    return SourceMetadata(**values)
+
+
+def has_source_metadata(source_meta: SourceMetadata | None) -> bool:
+    """Whether ``source_meta`` carries at least one known field."""
+    return source_meta is not None and any(
+        getattr(source_meta, spec.name) is not None for spec in fields(SourceMetadata)
+    )
 
 
 @dataclass(frozen=True)
@@ -253,9 +335,10 @@ class DownloadManifest:
     def read_json(cls, path: str | Path) -> DownloadManifest:
         """Rebuild a manifest from a JSON file written by :meth:`write_json`.
 
-        Only the core provenance fields and ``source_meta`` are restored;
-        optional enrichment groups (``fingerprint``, ``lineage``...) are
-        ignored on read.
+        Only the core provenance fields and ``source_meta`` (every field of
+        :class:`SourceMetadata`) are restored; optional enrichment groups
+        (``fingerprint``, ``lineage``...) are ignored on read. Sidecars
+        written before a field existed load with that field ``None``.
 
         Raises:
             FileNotFoundError: If the manifest file does not exist.
@@ -268,15 +351,7 @@ class DownloadManifest:
                 f"Manifest JSON must be an object, got {type(data).__name__}"
             )
         payload: dict[str, Any] = data
-        source_meta_raw = payload.get("source_meta")
-        source_meta = (
-            SourceMetadata(
-                etag=source_meta_raw.get("etag"),
-                last_modified=source_meta_raw.get("last_modified"),
-            )
-            if isinstance(source_meta_raw, dict)
-            else None
-        )
+        source_meta = source_metadata_from_dict(payload.get("source_meta"))
         return cls(
             source_id=str(payload.get("source_id") or ""),
             dataset_id=str(payload.get("dataset_id") or ""),
@@ -740,3 +815,91 @@ class RunManifest:
 
 ExecutionManifest = RunManifest
 """Alias kept for backwards compatibility with older imports."""
+
+
+def read_sidecar_source_meta(target: str | Path) -> SourceMetadata | None:
+    """Read just ``source_meta`` from ``<target>.manifest.json``.
+
+    Returns ``None`` when the sidecar is missing, unreadable, not a JSON
+    object, or has no ``source_meta``.
+    """
+    try:
+        payload = json.loads(manifest_sidecar_path(target).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    return source_metadata_from_dict(payload.get("source_meta"))
+
+
+def enrich_sidecar_source_meta(
+    target: str | Path,
+    source_meta: SourceMetadata,
+) -> bool:
+    """Fill the ``source_meta`` of an existing sidecar without touching the rest.
+
+    Used when a download is skipped (the file is fresh, the content is
+    already stored, ...) but the exchange taught something about the source.
+    The sidecar's payload is edited as raw JSON, so every other key
+    (``sha256``, ``size_bytes``, ``fetched_at``, ``lineage``...) and every
+    unknown ``source_meta`` key stays exactly as it was; the file is rewritten
+    atomically (temp file + rename) and only when something changed.
+
+    **Only absent fields are filled; a recorded value is never overwritten**
+    (an ``etag`` or ``last_modified`` already on file describes the bytes that
+    are on disk, a newer one from the server might not). ``modified_source`` is
+    filled only together with the date it describes: when the sidecar has no
+    ``last_modified`` or its ``last_modified`` is the very instant of
+    ``source_meta.last_modified``.
+
+    Args:
+        target: Path of the artifact (the sidecar is ``<target>.manifest.json``).
+        source_meta: What was learned. ``None`` fields are ignored.
+
+    Returns:
+        bool: ``True`` when the sidecar was rewritten; ``False`` when there
+        was nothing to add or no usable sidecar (missing, corrupt, not an
+        object).
+    """
+    sidecar = manifest_sidecar_path(target)
+    try:
+        payload = json.loads(sidecar.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    current = payload.get("source_meta")
+    merged: dict[str, Any] = dict(current) if isinstance(current, dict) else {}
+    changed = False
+
+    for spec in fields(SourceMetadata):
+        name = spec.name
+        new_value = getattr(source_meta, name)
+        if new_value is None or merged.get(name) is not None:
+            continue
+        if name == "modified_source" and not _modified_source_applies(
+            merged.get("last_modified"), source_meta.last_modified
+        ):
+            continue
+        merged[name] = new_value
+        changed = True
+
+    if not changed:
+        return False
+    payload["source_meta"] = merged
+    write_text_atomic(
+        sidecar,
+        json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True),
+    )
+    return True
+
+
+def _modified_source_applies(recorded: Any, incoming: str | None) -> bool:
+    """Whether a new ``modified_source`` describes the date on file."""
+    if recorded is None:
+        return True
+    if incoming is None:
+        return False
+    old = parse_remote_datetime(recorded) if isinstance(recorded, str) else None
+    new = parse_remote_datetime(incoming)
+    return old is not None and new is not None and old == new

@@ -768,7 +768,7 @@ def test_download_with_manifest_records_source_meta(tmp_path):
     )
     manifest = json.loads(target.with_suffix(".bin.manifest.json").read_text())
     assert manifest["source_meta"]["etag"] == '"v1"'
-    assert manifest["source_meta"]["last_modified"] == "Mon, 01 Jan 2024 00:00:00 GMT"
+    assert manifest["source_meta"]["last_modified"] == "2024-01-01T00:00:00Z"
 
 
 def test_download_with_manifest_ephemeral_skip_via_manifest(tmp_path):
@@ -936,7 +936,7 @@ def test_download_with_manifest_head_404_then_get_200_writes_manifest(tmp_path):
     assert manifest["sha256"] == hashlib.sha256(payload).hexdigest()
     # Source metadata is captured from the GET stream, not the failed HEAD.
     assert manifest["source_meta"]["etag"] == '"v1"'
-    assert manifest["source_meta"]["last_modified"] == "Mon, 01 Jan 2024 00:00:00 GMT"
+    assert manifest["source_meta"]["last_modified"] == "2024-01-01T00:00:00Z"
 
 
 @pytest.mark.anyio

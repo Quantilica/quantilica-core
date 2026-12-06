@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 
 import httpx2
 
+from .dates import isoformat_utc
 from .exceptions import FetchError, StorageError, TooManyRedirects
 from .files import (
     DEFAULT_MIN_FREE_MARGIN,
@@ -37,7 +38,10 @@ from .files import (
 from .logging import bind_context, get_logger, log_step
 from .manifests import (
     DownloadManifest,
+    ModifiedSource,
     SourceMetadata,
+    enrich_sidecar_source_meta,
+    has_source_metadata,
     manifest_matches_remote,
     manifest_sidecar_path,
     parse_remote_datetime,
@@ -1156,6 +1160,8 @@ class HttpClient:
         allow_header_only: bool = True,
         expected_format: ExpectedFormat | None = None,
         deduplicate_by_sha256: bool = False,
+        source_modified: dt.datetime | None = None,
+        modified_source: str | None = None,
     ) -> Path:
         """Stream a URL to disk with freshness check, atomic write, and manifest.
 
@@ -1203,6 +1209,25 @@ class HttpClient:
         each chunk is written. ``total_bytes`` is ``0`` when the remote does
         not advertise ``Content-Length``.
 
+        **Source metadata.** The sidecar's ``source_meta`` records what the
+        server said: ``etag``, ``last_modified`` (ISO 8601 UTC, with
+        ``modified_source="header"``), ``content_type``, ``content_length``,
+        ``server_date`` (the ``Date`` header) and ``requested_url`` (the URL
+        asked for; the manifest ``url`` is the final one after redirects).
+        When the download is skipped because the file is fresh, or because the
+        CAS match kept an existing version, the existing sidecar is enriched
+        in place: absent ``source_meta`` fields are filled and nothing else
+        (``sha256``, ``size_bytes``...) changes; recorded values are never
+        overwritten.
+
+        ``source_modified`` / ``modified_source`` let the caller supply a
+        source date it already knows (a catalog or API date) for servers that
+        send no ``Last-Modified``. **The server's header wins when both
+        exist**; the caller's date is used only when the server gives none.
+        ``modified_source`` (see :class:`~quantilica.core.manifests.ModifiedSource`)
+        is recorded with it, and may be given without a date to state why
+        there is none (e.g. ``"coleta"``).
+
         Args:
             url: The URL to download.
             target_path: The local path to save the file.
@@ -1224,6 +1249,12 @@ class HttpClient:
                 the atomic commit — rejecting Soft-200 HTML/WAF pages, wrong magic
                 bytes and truncated archives. ``None`` skips the check (backward
                 compatible).
+            deduplicate_by_sha256: Keep an existing version with the same
+                content instead of creating a new timestamped one (see above).
+            source_modified: A source date known to the caller (aware; naive
+                is taken as UTC), used only when the server sends no
+                ``Last-Modified``.
+            modified_source: Provenance of ``source_modified``.
 
         Returns:
             Path: The path to the downloaded file.
@@ -1261,6 +1292,14 @@ class HttpClient:
                             )
                         else:
                             self.logger.debug(f"File is up to date: {target.name}")
+                        _enrich_sidecar_from_head(
+                            target,
+                            head,
+                            requested_url=_requested_url(url, params),
+                            source_modified=source_modified,
+                            modified_source=modified_source,
+                            logger=self.logger,
+                        )
                         return target
 
             outcome: dict[str, Any] = {}
@@ -1329,6 +1368,13 @@ class HttpClient:
                                 "Last-Modified"
                             )
                             outcome["final_url"] = str(response.url)
+                            outcome["content_type"] = response.headers.get(
+                                "Content-Type"
+                            )
+                            outcome["content_length"] = (
+                                total if expected_len > 0 else None
+                            )
+                            outcome["date"] = response.headers.get("Date")
 
                             mode = "ab" if downloaded else "wb"
                             if mode == "ab" and (
@@ -1477,6 +1523,14 @@ class HttpClient:
                         _sync_mtime_from_last_modified(
                             existing, outcome.get("last_modified")
                         )
+                        _enrich_sidecar_from_outcome(
+                            existing,
+                            outcome,
+                            requested_url=_requested_url(url, params),
+                            source_modified=source_modified,
+                            modified_source=modified_source,
+                            logger=self.logger,
+                        )
                         return existing
 
                 temp_path.replace(target)
@@ -1497,8 +1551,12 @@ class HttpClient:
                 sha256=outcome["sha256"],
                 size_bytes=outcome["size_bytes"],
                 producer=producer,
-                etag=outcome.get("etag"),
-                last_modified=outcome.get("last_modified"),
+                source_meta=_source_meta_from_outcome(
+                    outcome,
+                    requested_url=_requested_url(url, params),
+                    source_modified=source_modified,
+                    modified_source=modified_source,
+                ),
             )
             return target
 
@@ -2272,6 +2330,8 @@ class AsyncHttpClient:
         progress: ProgressCallback | None = None,
         chunk_size: int = DEFAULT_STREAM_CHUNK_SIZE,
         expected_format: ExpectedFormat | None = None,
+        source_modified: dt.datetime | None = None,
+        modified_source: str | None = None,
     ) -> Path:
         """Stream a URL to disk asynchronously with freshness check and manifest.
 
@@ -2292,6 +2352,9 @@ class AsyncHttpClient:
             chunk_size: The chunk size for streaming.
             expected_format: Optional payload format validated before the atomic
                 commit (see the sync :meth:`download_with_manifest`).
+            source_modified: A source date known to the caller, used only when
+                the server sends no ``Last-Modified``.
+            modified_source: Provenance of ``source_modified``.
 
         Returns:
             Path: The path to the downloaded file.
@@ -2324,6 +2387,14 @@ class AsyncHttpClient:
                             )
                         else:
                             self.logger.debug(f"File is up to date: {target.name}")
+                        _enrich_sidecar_from_head(
+                            target,
+                            head,
+                            requested_url=_requested_url(url, params),
+                            source_modified=source_modified,
+                            modified_source=modified_source,
+                            logger=self.logger,
+                        )
                         return target
 
             outcome: dict[str, Any] = {}
@@ -2370,6 +2441,13 @@ class AsyncHttpClient:
                                 "Last-Modified"
                             )
                             outcome["final_url"] = str(response.url)
+                            outcome["content_type"] = response.headers.get(
+                                "Content-Type"
+                            )
+                            outcome["content_length"] = (
+                                total if expected_len > 0 else None
+                            )
+                            outcome["date"] = response.headers.get("Date")
 
                             mode = "ab" if downloaded else "wb"
                             if mode == "ab" and (
@@ -2483,8 +2561,12 @@ class AsyncHttpClient:
                 sha256=outcome["sha256"],
                 size_bytes=outcome["size_bytes"],
                 producer=producer,
-                etag=outcome.get("etag"),
-                last_modified=outcome.get("last_modified"),
+                source_meta=_source_meta_from_outcome(
+                    outcome,
+                    requested_url=_requested_url(url, params),
+                    source_modified=source_modified,
+                    modified_source=modified_source,
+                ),
             )
             return target
 
@@ -2579,7 +2661,14 @@ def _write_manifest(
     producer: str | None,
     etag: str | None = None,
     last_modified: str | None = None,
+    source_meta: SourceMetadata | None = None,
 ) -> None:
+    """Write the sidecar for a fresh download.
+
+    ``source_meta`` is recorded whenever any of its fields is known, not only
+    when the server sent a validator. The legacy ``etag`` / ``last_modified``
+    arguments are used only when no ``source_meta`` is given.
+    """
     manifest = DownloadManifest.from_digest(
         source_id=source_id,
         dataset_id=dataset_id,
@@ -2589,12 +2678,153 @@ def _write_manifest(
         path=str(target.absolute()),
         producer=producer,
     )
-    if etag or last_modified:
-        manifest = dataclasses.replace(
-            manifest,
-            source_meta=SourceMetadata(etag=etag, last_modified=last_modified),
-        )
+    if source_meta is None and (etag or last_modified):
+        source_meta = SourceMetadata(etag=etag, last_modified=last_modified)
+    if has_source_metadata(source_meta):
+        manifest = dataclasses.replace(manifest, source_meta=source_meta)
     write_manifest_sidecar(target, manifest)
+
+
+def _requested_url(url: str, params: Mapping[str, Any] | None) -> str:
+    """The URL the caller asked for, with ``params`` merged into its query."""
+    if not params:
+        return url
+    try:
+        return str(httpx2.URL(url).copy_merge_params(params))
+    except Exception:
+        return url
+
+
+def _iso_utc_or_none(value: str | None) -> str | None:
+    """An HTTP-date / ISO date header as ISO 8601 UTC (``None`` if unparseable)."""
+    parsed = parse_remote_datetime(value)
+    return isoformat_utc(parsed) if parsed is not None else None
+
+
+def _resolve_modified(
+    header_value: str | None,
+    source_modified: dt.datetime | None,
+    modified_source: str | None,
+) -> tuple[str | None, str | None]:
+    """Pick ``(last_modified, modified_source)``: the server's header wins."""
+    from_header = _iso_utc_or_none(header_value)
+    if from_header is not None:
+        return from_header, ModifiedSource.HEADER.value
+    if source_modified is not None:
+        if source_modified.tzinfo is None:
+            source_modified = source_modified.replace(tzinfo=dt.UTC)
+        return isoformat_utc(source_modified), modified_source
+    return None, modified_source
+
+
+def _clean(value: str | None) -> str | None:
+    value = (value or "").strip()
+    return value or None
+
+
+def _source_meta_from_outcome(
+    outcome: Mapping[str, Any],
+    *,
+    requested_url: str,
+    source_modified: dt.datetime | None,
+    modified_source: str | None,
+) -> SourceMetadata:
+    """``SourceMetadata`` for a GET whose headers were captured in ``outcome``."""
+    last_modified, origin = _resolve_modified(
+        outcome.get("last_modified"), source_modified, modified_source
+    )
+    return SourceMetadata(
+        etag=_clean(outcome.get("etag")),
+        last_modified=last_modified,
+        content_type=_clean(outcome.get("content_type")),
+        content_length=outcome.get("content_length") or None,
+        requested_url=requested_url,
+        server_date=_iso_utc_or_none(outcome.get("date")),
+        modified_source=origin,
+    )
+
+
+def _source_meta_from_head(
+    response: httpx2.Response,
+    *,
+    requested_url: str,
+    source_modified: dt.datetime | None,
+    modified_source: str | None,
+) -> SourceMetadata:
+    """``SourceMetadata`` for the headers of a freshness ``HEAD``."""
+    headers = response.headers
+    length: int | None = None
+    with contextlib.suppress(ValueError, TypeError):
+        length = int(headers.get("Content-Length") or 0) or None
+    return _source_meta_from_outcome(
+        {
+            "etag": headers.get("ETag"),
+            "last_modified": headers.get("Last-Modified"),
+            "content_type": headers.get("Content-Type"),
+            "content_length": length,
+            "date": headers.get("Date"),
+        },
+        requested_url=requested_url,
+        source_modified=source_modified,
+        modified_source=modified_source,
+    )
+
+
+def _enrich_sidecar(
+    target: Path,
+    source_meta: SourceMetadata,
+    logger: logging.Logger,
+) -> None:
+    """Fill the sidecar's absent ``source_meta`` fields; never fails the download."""
+    try:
+        if enrich_sidecar_source_meta(target, source_meta):
+            logger.debug(f"Enriched source metadata of {target.name}")
+    except OSError as exc:
+        logger.debug(f"Could not enrich the sidecar of {target.name}: {exc}")
+
+
+def _enrich_sidecar_from_head(
+    target: Path,
+    head: httpx2.Response,
+    *,
+    requested_url: str,
+    source_modified: dt.datetime | None,
+    modified_source: str | None,
+    logger: logging.Logger,
+) -> None:
+    """Freshness hit: add what the ``HEAD`` taught to the existing sidecar."""
+    _enrich_sidecar(
+        target,
+        _source_meta_from_head(
+            head,
+            requested_url=requested_url,
+            source_modified=source_modified,
+            modified_source=modified_source,
+        ),
+        logger,
+    )
+
+
+def _enrich_sidecar_from_outcome(
+    target: Path,
+    outcome: Mapping[str, Any],
+    *,
+    requested_url: str,
+    source_modified: dt.datetime | None,
+    modified_source: str | None,
+    logger: logging.Logger,
+) -> None:
+    """CAS hit: add what the discarded GET taught to the kept version's sidecar."""
+    _enrich_sidecar(
+        target,
+        _source_meta_from_outcome(
+            outcome,
+            requested_url=requested_url,
+            source_modified=source_modified,
+            modified_source=modified_source,
+        ),
+        logger,
+    )
 
 
 def _parse_http_datetime(value: str | None) -> dt.datetime | None:
