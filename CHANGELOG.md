@@ -7,6 +7,28 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Adicionado
+
+- `SourceMetadata` ganha campos opcionais (todos `None` por padrão; sidecars antigos continuam carregando): `content_type`, `content_length` (inteiro, como o servidor informou: `Content-Length` ou `SIZE`), `requested_url` (a URL pedida; `DownloadManifest.url` segue sendo a final, depois dos redirecionamentos), `server_date` (cabeçalho HTTP `Date`) e `modified_source`, a procedência de `last_modified`. O enum `ModifiedSource` lista os valores (`header`, `mdtm`, `list`, `api`, `catalogo`, `nome`, `coleta`); o campo é texto livre, então um valor novo de outro escritor é lido sem perda. Com `last_modified` vazio, `modified_source` diz por que não há data (por exemplo `coleta`: o servidor não informa nada).
+- `SourceMetadata.last_modified_at`: `last_modified` como `datetime` UTC (aceita ISO 8601 e HTTP-date).
+- `enrich_sidecar_source_meta(target, source_meta)` e `read_sidecar_source_meta(target)`: completam o `source_meta` de um sidecar existente editando o JSON cru (nenhuma outra chave muda), de forma atômica (arquivo temporário e renomeação) e só quando algo muda. Só preenchem campo ausente; valor já gravado nunca é sobrescrito.
+- `HttpClient.download_with_manifest` e `AsyncHttpClient.download_with_manifest` ganham `source_modified` e `modified_source`: uma data de origem que o chamador já conhece (catálogo, API), usada só quando o servidor não manda `Last-Modified` (**o cabeçalho do servidor vence**). `modified_source` pode vir sem data, para registrar por que não há (`"coleta"`).
+- `FtpClient.download_with_manifest` ganha os mesmos `source_modified` e `modified_source`. A data gravada segue a precedência `MDTM` do servidor, depois `source_modified`, depois `remote_modified` (a da listagem, `"list"`), depois o `LIST` do próprio arquivo. `remote_size` e `remote_modified` agora também são gravados no `source_meta`, não só usados na comparação.
+- FTP: quando o `MDTM` falha e o chamador não trouxe data, o cliente pergunta o `LIST` do arquivo (data e tamanho) e grava `modified_source="list"`. A data do `LIST` não tem fuso nem segundos e é gravada como se fosse UTC; a procedência `list` avisa da precisão menor.
+
+### Alterado
+
+- `source_meta` passa a ser gravado sempre que **algum** campo é conhecido (antes, só com `ETag` ou `Last-Modified`). O HTTP grava `content_type`, `content_length` (o tamanho total, também após retomada por `Range`), `server_date` e `requested_url`.
+- `source_meta.last_modified` é gravado em ISO 8601 UTC (`2026-12-06T09:30:00Z`) tanto no HTTP (antes, o cabeçalho cru em HTTP-date) quanto no FTP (antes `+00:00`). A leitura aceita as duas formas, e `DownloadManifest.read_json` devolve a string como está no arquivo.
+- `DownloadManifest.read_json` restaura todos os campos de `SourceMetadata` (antes perdia `published_at` e `expected_cadence`).
+- HTTP, acerto de frescor (arquivo em dia ou retenção só do sidecar) e acerto de CAS (`deduplicate_by_sha256`): em vez de retornar sem tocar no sidecar, completa o `source_meta` existente com o que o `HEAD` ou o `GET` descartado informou. `sha256`, `size_bytes` e o resto do manifesto não mudam; sem sidecar, nada é criado.
+- FTP, ramos "arquivo existente e atual" e "só sidecar atual": completam o sidecar com `MDTM` (`modified_source="mdtm"`) e `SIZE` (um `SIZE` extra só se o sidecar ainda não tem `content_length`), atomicamente.
+- FTP: o `SIZE` do download passa a ser precedido de `TYPE I` (muitos servidores recusam `SIZE` em ASCII, e o `content_length` e o total do progresso ficavam vazios).
+
+### Corrigido
+
+- FTP: o `MDTM` (UTC, RFC 3659) era convertido com `time.mktime`, isto é, lido como hora local: o `mtime` do arquivo baixado e a comparação de frescor erravam pelo fuso da máquina. Passa a usar o datetime UTC (`timestamp()`). Arquivos baixados antes, em máquina com fuso a leste de UTC, têm o `mtime` atrasado do fuso e são baixados uma vez de novo; a oeste, o `mtime` adiantado fazia o arquivo parecer em dia por algumas horas a mais.
+
 ## [0.28.2] - 2026-12-02
 
 ### Corrigido

@@ -8,6 +8,7 @@ import datetime as dt
 import ftplib
 import logging
 import os
+import posixpath
 import re
 import socket as _socket
 import threading
@@ -19,14 +20,19 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:  # evita ciclo pesado (http importa httpx2)
     from .http import ProgressCallback
 
+from .dates import isoformat_utc
 from .exceptions import CorruptPayloadError, FetchError
 from .files import check_payload, ensure_parent, write_stream_atomic
 from .logging import get_logger, log_step
 from .manifests import (
     DownloadManifest,
+    ModifiedSource,
     SourceMetadata,
+    enrich_sidecar_source_meta,
+    has_source_metadata,
     manifest_sidecar_path,
     parse_remote_datetime,
+    read_sidecar_source_meta,
     write_manifest_sidecar,
 )
 from .retry import exponential_delay, retry_call
@@ -309,6 +315,106 @@ def _parse_mdtm(reply: str) -> dt.datetime | None:
         return None
 
 
+def _query_mdtm(ftp: Any, path: str) -> dt.datetime | None:
+    """``MDTM`` of ``path`` as an aware UTC datetime; ``None`` on any failure."""
+    try:
+        return _parse_mdtm(ftp.sendcmd(f"MDTM {path}"))
+    except Exception:
+        return None
+
+
+def _query_size(ftp: Any, path: str, *, binary: bool = False) -> int | None:
+    """``SIZE`` of ``path`` (best effort); ``None`` when unknown or zero.
+
+    ``binary`` sends ``TYPE I`` first: many servers refuse ``SIZE`` in ASCII
+    mode.
+    """
+    if binary:
+        with contextlib.suppress(Exception):
+            ftp.voidcmd("TYPE I")
+    try:
+        size = ftp.size(path)
+        return (int(size) or None) if size is not None else None
+    except Exception:
+        return None
+
+
+def _query_list(ftp: Any, path: str) -> tuple[int, dt.datetime] | None:
+    """Size and date of ``path`` from a ``LIST`` (the fallback when ``MDTM`` fails).
+
+    The date is the listing's wall clock, which carries no timezone and has
+    minute (IIS) or day/minute (UNIX) precision; it is returned as an aware
+    datetime *assuming UTC*. Callers record it with
+    ``modified_source="list"`` so the lower precision is explicit. ``None``
+    when the command fails or no line identifies ``path``.
+    """
+    lines: list[str] = []
+    try:
+        ftp.retrlines(f"LIST {path}", lines.append)
+    except Exception:
+        return None
+    entries = []
+    for line in lines:
+        try:
+            parsed = parse_ftp_list_line(line)
+        except ValueError:
+            parsed = None
+        if parsed is not None:
+            entries.append(parsed)
+    wanted = posixpath.basename(path.rstrip("/"))
+    chosen = next(
+        (e for e in entries if posixpath.basename(e[0]) == wanted),
+        entries[0] if len(entries) == 1 else None,
+    )
+    if chosen is None:
+        return None
+    _, size, modified = chosen
+    return size, modified.replace(tzinfo=dt.UTC)
+
+
+def _ftp_source_meta(
+    *,
+    mdtm: dt.datetime | None,
+    listed: tuple[int, dt.datetime] | None,
+    size: int | None,
+    source_modified: dt.datetime | None,
+    modified_source: str | None,
+    remote_modified: dt.datetime | None,
+    remote_size: int | None,
+) -> SourceMetadata:
+    """Combine what the server answered with what the caller already knew.
+
+    Date precedence: ``MDTM`` (server, UTC) > the caller's ``source_modified``
+    > the caller's ``remote_modified`` (from its listing, ``"list"`` unless it
+    says otherwise) > this client's own ``LIST``. The size comes from ``SIZE``,
+    then ``LIST``, then the caller's ``remote_size``.
+    """
+    modified: dt.datetime | None
+    origin: str | None
+    if mdtm is not None:
+        modified, origin = mdtm, ModifiedSource.MDTM.value
+    elif source_modified is not None:
+        modified, origin = source_modified, modified_source
+    elif remote_modified is not None:
+        modified = remote_modified
+        origin = modified_source or ModifiedSource.LIST.value
+    elif listed is not None:
+        modified, origin = listed[1], ModifiedSource.LIST.value
+    else:
+        modified, origin = None, modified_source
+    if modified is not None and modified.tzinfo is None:
+        modified = modified.replace(tzinfo=dt.UTC)
+    if size is None and listed is not None:
+        size = listed[0]
+    if size is None:
+        size = remote_size
+    return SourceMetadata(
+        last_modified=isoformat_utc(modified) if modified is not None else None,
+        modified_source=origin,
+        content_length=size or None,
+    )
+
+
 # Margem aplicada ao ``fetched_at`` quando o manifesto não guardou o ``MDTM``
 # (manifestos antigos): um servidor cujo ``MDTM`` vem em hora local pode
 # mostrar uma troca recente "mais velha" que o instante do download. Dentro
@@ -432,6 +538,46 @@ class FtpClient:
                 with contextlib.suppress(Exception):
                     ftp.close()
 
+    def _sidecar_check(
+        self,
+        url: str,
+        target: Path,
+        *,
+        remote_size: int | None = None,
+        remote_modified: dt.datetime | None = None,
+    ) -> tuple[bool, int | None, dt.datetime | None]:
+        """Sidecar-only retention: ``(current, size, mdtm)``.
+
+        ``current`` is the freshness verdict described in
+        :meth:`_sidecar_is_current`. ``size`` and ``mdtm`` are what the probe
+        connection learned from the server (``None`` when the caller's
+        ``remote_*`` values were used and no connection was opened), so the
+        caller can enrich the sidecar with them.
+        """
+        sidecar = manifest_sidecar_path(target)
+        try:
+            if not sidecar.exists():
+                return False, None, None
+            manifest = DownloadManifest.read_json(sidecar)
+        except (AttributeError, OSError, TypeError, ValueError):
+            return False, None, None
+        probed_size: int | None = None
+        probed_mdtm: dt.datetime | None = None
+        if remote_size is None and remote_modified is None:
+            try:
+                with self._connected() as ftp:
+                    ftp.voidcmd("TYPE I")  # SIZE em ASCII pode divergir/recusar
+                    size = ftp.size(url)
+                    remote_size = int(size) if size is not None else None
+                    remote_modified = _parse_mdtm(ftp.sendcmd(f"MDTM {url}"))
+                    probed_size, probed_mdtm = remote_size, remote_modified
+            except Exception:
+                return False, None, None
+        current = _ftp_manifest_matches(
+            manifest, remote_size=remote_size, remote_modified=remote_modified
+        )
+        return current, probed_size, probed_mdtm
+
     def _sidecar_is_current(
         self,
         url: str,
@@ -452,25 +598,21 @@ class FtpClient:
         Conservative: a missing/corrupt sidecar, a server without ``SIZE`` or
         ``MDTM``, or any error answers ``False`` and the caller downloads.
         """
-        sidecar = manifest_sidecar_path(target)
+        return self._sidecar_check(
+            url, target, remote_size=remote_size, remote_modified=remote_modified
+        )[0]
+
+    def _enrich_sidecar(self, target: Path, source_meta: SourceMetadata) -> None:
+        """Fill the existing sidecar's absent ``source_meta``; never raises."""
+        if not has_source_metadata(source_meta):
+            return
         try:
-            if not sidecar.exists():
-                return False
-            manifest = DownloadManifest.read_json(sidecar)
-        except (AttributeError, OSError, TypeError, ValueError):
-            return False
-        if remote_size is None and remote_modified is None:
-            try:
-                with self._connected() as ftp:
-                    ftp.voidcmd("TYPE I")  # SIZE em ASCII pode divergir/recusar
-                    size = ftp.size(url)
-                    remote_size = int(size) if size is not None else None
-                    remote_modified = _parse_mdtm(ftp.sendcmd(f"MDTM {url}"))
-            except Exception:
-                return False
-        return _ftp_manifest_matches(
-            manifest, remote_size=remote_size, remote_modified=remote_modified
-        )
+            if enrich_sidecar_source_meta(target, source_meta):
+                self.logger.debug("Enriched source metadata of %s", target.name)
+        except Exception as exc:
+            self.logger.debug(
+                "Could not enrich the sidecar of %s: %s", target.name, exc
+            )
 
     def download_with_manifest(
         self,
@@ -485,6 +627,8 @@ class FtpClient:
         progress: ProgressCallback | None = None,
         remote_size: int | None = None,
         remote_modified: dt.datetime | None = None,
+        source_modified: dt.datetime | None = None,
+        modified_source: str | None = None,
     ) -> Path:
         """Download a file from FTP; freshness check, streaming write, and manifest.
 
@@ -505,7 +649,24 @@ class FtpClient:
             (baixa). `remote_modified` deve estar em **UTC** (datetime
             aware; naive é tomado como UTC): quem tem a data do `LIST` do
             IIS, que vem em hora local, precisa convertê-la antes. Só afeta
-            o caso arquivo ausente + manifesto presente.
+            o caso arquivo ausente + manifesto presente (a decisão de
+            frescor); mas, quando não houver ``MDTM``, o que o chamador
+            trouxe (``remote_modified``, ``remote_size``) também é gravado
+            no ``source_meta``.
+        source_modified, modified_source: data de origem que o chamador já
+            conhece (catálogo, API), com a procedência. É usada só quando o
+            servidor não responde ``MDTM``: **o ``MDTM`` do servidor vence**.
+            Sem ``MDTM`` nem esta data, o cliente tenta o ``LIST`` do
+            arquivo (``modified_source="list"``).
+
+        O ``source_meta`` do sidecar guarda ``last_modified`` (ISO 8601 UTC)
+        com sua procedência em ``modified_source`` (``"mdtm"``, ``"list"`` ou
+        a do chamador) e ``content_length`` (``SIZE``, ou ``LIST``, ou
+        ``remote_size``). O ``MDTM`` é UTC (RFC 3659) e assim é tratado,
+        inclusive no ``mtime`` do arquivo. Nos ramos "arquivo existente e
+        atual" e "só sidecar atual", o sidecar existente é completado com
+        esses campos (atomicamente, sem tocar em ``sha256`` nem no resto) em
+        vez de ficar como estava; valores já gravados não são sobrescritos.
 
         Returns:
             Path: The path to the downloaded file.
@@ -519,22 +680,57 @@ class FtpClient:
             if not force and target.exists():
                 with contextlib.suppress(Exception):
                     with self._connected() as ftp:
-                        mtime_str = ftp.sendcmd(f"MDTM {url}").split()[1]
-                        remote_mtime = time.mktime(
-                            time.strptime(mtime_str, "%Y%m%d%H%M%S")
-                        )
-                        if target.stat().st_mtime >= (remote_mtime - 1):
+                        remote_dt = _parse_mdtm(ftp.sendcmd(f"MDTM {url}"))
+                        if remote_dt is None:
+                            raise ValueError("unparseable MDTM reply")
+                        if target.stat().st_mtime >= (remote_dt.timestamp() - 1):
                             self.logger.debug("File is up to date: %s", target.name)
+                            size: int | None = None
+                            if manifest_sidecar_path(target).exists() and not (
+                                (known := read_sidecar_source_meta(target))
+                                and known.content_length
+                            ):
+                                size = _query_size(ftp, url, binary=True)
+                            self._enrich_sidecar(
+                                target,
+                                _ftp_source_meta(
+                                    mdtm=remote_dt,
+                                    listed=None,
+                                    size=size,
+                                    source_modified=source_modified,
+                                    modified_source=modified_source,
+                                    remote_modified=remote_modified,
+                                    remote_size=remote_size,
+                                ),
+                            )
                             return target
-            elif not force and self._sidecar_is_current(
-                url, target, remote_size=remote_size, remote_modified=remote_modified
-            ):
-                # Sidecar-only retention: the raw file is gone, the sidecar
-                # attests the remote is unchanged. Nothing is (re)created.
-                self.logger.debug(
-                    "File (ephemeral) is up to date via manifest: %s", target.name
+            elif not force:
+                current, probed_size, probed_mdtm = self._sidecar_check(
+                    url,
+                    target,
+                    remote_size=remote_size,
+                    remote_modified=remote_modified,
                 )
-                return target
+                if current:
+                    # Sidecar-only retention: the raw file is gone, the sidecar
+                    # attests the remote is unchanged. Nothing is (re)created.
+                    self.logger.debug(
+                        "File (ephemeral) is up to date via manifest: %s",
+                        target.name,
+                    )
+                    self._enrich_sidecar(
+                        target,
+                        _ftp_source_meta(
+                            mdtm=probed_mdtm,
+                            listed=None,
+                            size=probed_size,
+                            source_modified=source_modified,
+                            modified_source=modified_source,
+                            remote_modified=remote_modified,
+                            remote_size=remote_size,
+                        ),
+                    )
+                    return target
 
             outcome: dict[str, Any] = {}
 
@@ -543,14 +739,25 @@ class FtpClient:
                     # MDTM antes do RETR: se o arquivo mudar no meio, o manifesto
                     # fica com a data velha e o conteúdo novo (rebaixa na
                     # próxima), nunca a data nova com o conteúdo velho.
-                    outcome.pop("mtime_str", None)
-                    with contextlib.suppress(Exception):
-                        outcome["mtime_str"] = ftp.sendcmd(f"MDTM {url}").split()[1]
+                    for key in ("mdtm", "listed", "size"):
+                        outcome.pop(key, None)
+                    outcome["mdtm"] = _query_mdtm(ftp, url)
+                    if (
+                        outcome["mdtm"] is None
+                        and source_modified is None
+                        and remote_modified is None
+                    ):
+                        # Sem MDTM e sem data do chamador: tenta o LIST.
+                        outcome["listed"] = _query_list(ftp, url)
                     try:
                         # Total best-effort (SIZE pode não existir no servidor).
                         total = 0
                         with contextlib.suppress(Exception):
+                            # SIZE em ASCII é recusado por muitos servidores.
+                            ftp.voidcmd("TYPE I")
+                        with contextlib.suppress(Exception):
                             total = int(ftp.size(url) or 0)
+                        outcome["size"] = total or None
                         downloaded = 0
 
                         def _stream(cb: Callable[[bytes], None]) -> None:
@@ -574,10 +781,11 @@ class FtpClient:
 
             self._retry(_attempt)
 
-            if mtime_str := outcome.get("mtime_str"):
+            if (mdtm := outcome.get("mdtm")) is not None:
+                # MDTM é UTC (RFC 3659): ``timestamp()`` de um datetime aware,
+                # nunca ``mktime`` (que o leria como hora local).
                 with contextlib.suppress(Exception):
-                    remote_mtime = time.mktime(time.strptime(mtime_str, "%Y%m%d%H%M%S"))
-                    os.utime(target, (time.time(), remote_mtime))
+                    os.utime(target, (time.time(), mdtm.timestamp()))
 
             manifest = DownloadManifest.from_digest(
                 source_id=source_id,
@@ -589,13 +797,17 @@ class FtpClient:
                 producer=producer,
                 metadata=metadata or {},
             )
-            if remote_modified := _parse_mdtm(f"213 {outcome.get('mtime_str', '')}"):
-                manifest = dataclasses.replace(
-                    manifest,
-                    source_meta=SourceMetadata(
-                        last_modified=remote_modified.isoformat()
-                    ),
-                )
+            source_meta = _ftp_source_meta(
+                mdtm=outcome.get("mdtm"),
+                listed=outcome.get("listed"),
+                size=outcome.get("size"),
+                source_modified=source_modified,
+                modified_source=modified_source,
+                remote_modified=remote_modified,
+                remote_size=remote_size,
+            )
+            if has_source_metadata(source_meta):
+                manifest = dataclasses.replace(manifest, source_meta=source_meta)
             write_manifest_sidecar(target, manifest)
             return target
 
