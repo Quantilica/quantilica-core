@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import sys
 from pathlib import Path
 
 import httpx2
@@ -622,7 +623,10 @@ async def test_async_weak_hit_does_not_record_validators(tmp_path: Path):
     assert "etag" not in _sidecar(target)["source_meta"]
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+@pytest.mark.skipif(
+    sys.platform == "win32" or getattr(os, "geteuid", lambda: -1)() == 0,
+    reason="permissões de diretório POSIX (root e Windows não respeitam)",
+)
 def test_hit_survives_a_sidecar_that_cannot_be_written(tmp_path: Path):
     target = _fresh_local_file(tmp_path)
     _plain_sidecar(target)
@@ -661,5 +665,6 @@ def test_enrich_keeps_the_sidecars_mtime(tmp_path: Path):
     path.chmod(0o644)
     assert enrich_sidecar_source_meta(target, SourceMetadata(content_type="x/y"))
     assert path.stat().st_mtime_ns == old * 1_000_000_000
-    assert path.stat().st_mode & 0o777 == 0o644
+    if sys.platform != "win32":  # o Windows só guarda o bit de somente leitura
+        assert path.stat().st_mode & 0o777 == 0o644
     assert read_sidecar_source_meta(target).content_type == "x/y"  # type: ignore[union-attr]
