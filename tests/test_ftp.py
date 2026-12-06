@@ -201,7 +201,7 @@ def test_download_records_remote_mdtm_in_manifest(tmp_path: Path):
     target = _sidecar_only(tmp_path)
     manifest = DownloadManifest.read_json(Path(str(target) + ".manifest.json"))
     assert manifest.source_meta is not None
-    assert manifest.source_meta.last_modified == "2024-01-01T12:00:00+00:00"
+    assert manifest.source_meta.last_modified == "2024-01-01T12:00:00Z"
     assert manifest.size_bytes == 10
 
 
@@ -360,7 +360,7 @@ def test_download_manifest_keeps_mdtm_read_before_retr(tmp_path: Path):
     _fetch(_client(ChangingFTP()), target)
     manifest = DownloadManifest.read_json(Path(str(target) + ".manifest.json"))
     assert manifest.source_meta is not None
-    assert manifest.source_meta.last_modified == "2024-01-01T12:00:00+00:00"
+    assert manifest.source_meta.last_modified == "2024-01-01T12:00:00Z"
 
 
 def test_listing_values_skip_without_any_connection(tmp_path: Path):
@@ -405,7 +405,7 @@ def test_listing_values_mismatch_downloads(tmp_path: Path, size, modified):
     fake = ProbeFTP(size=10)
     _fetch(_client(fake), target, remote_size=size, remote_modified=modified)
     assert fake.retr_calls == 1
-    assert "TYPE I" not in fake.log  # sem sondagem: a única conexão é a do download
+    assert fake.opens == 1  # sem sondagem: a única conexão é a do download
 
 
 def test_listing_values_with_force_download(tmp_path: Path):
@@ -431,6 +431,336 @@ def test_present_file_keeps_mdtm_check(tmp_path: Path):
     fake = ProbeFTP(mdtm="213 20990101000000")  # remoto no futuro
     _fetch(_client(fake), target)
     assert fake.retr_calls == 1
+
+
+# ---------------------------------------------------------------------------
+# Metadados da origem no sidecar (MDTM, SIZE, LIST, fuso)
+# ---------------------------------------------------------------------------
+
+
+class ListFTP(ProbeFTP):
+    """ProbeFTP que também responde ``LIST`` (``retrlines``)."""
+
+    def __init__(self, list_lines: list[str] | Exception | None = None, **kwargs):
+        super().__init__(**kwargs)
+        self._list_lines = list_lines if list_lines is not None else []
+        self.list_calls: list[str] = []
+
+    def retrlines(self, cmd: str, callback=None) -> str:
+        self.list_calls.append(cmd)
+        if isinstance(self._list_lines, Exception):
+            raise self._list_lines
+        for line in self._list_lines:
+            callback(line)
+        return "226 Transfer complete"
+
+
+def _meta(target: Path) -> dict:
+    data = json.loads(Path(str(target) + ".manifest.json").read_text())
+    return {k: v for k, v in (data.get("source_meta") or {}).items() if v is not None}
+
+
+def _drop_source_meta(target: Path) -> None:
+    sidecar = Path(str(target) + ".manifest.json")
+    data = json.loads(sidecar.read_text())
+    data.pop("source_meta", None)
+    sidecar.write_text(json.dumps(data))
+
+
+def test_download_records_mdtm_size_and_provenance(tmp_path: Path):
+    target = tmp_path / "x.dbc"
+    _fetch(_client(ProbeFTP(size=10)), target)
+    assert _meta(target) == {
+        "last_modified": "2024-01-01T12:00:00Z",
+        "modified_source": "mdtm",
+        "content_length": 10,
+    }
+
+
+def test_mdtm_is_utc_not_local_time(tmp_path: Path, monkeypatch):
+    """O MDTM é UTC (RFC 3659): o mtime do arquivo não depende do fuso local."""
+    import time
+
+    monkeypatch.setenv("TZ", "America/Sao_Paulo")
+    time.tzset()
+    try:
+        target = tmp_path / "x.dbc"
+        _fetch(_client(ProbeFTP(mdtm="213 20240101120000")), target)
+        expected = dt.datetime(2024, 1, 1, 12, tzinfo=dt.UTC).timestamp()
+        assert target.stat().st_mtime == pytest.approx(expected, abs=1)
+        assert _meta(target)["last_modified"] == "2024-01-01T12:00:00Z"
+        # E o arquivo recém baixado é "atual" na checagem de frescor seguinte.
+        fake = ProbeFTP(mdtm="213 20240101120000")
+        _fetch(_client(fake), target)
+        assert fake.retr_calls == 0
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def test_existing_file_gets_mdtm_in_sidecar_without_download(tmp_path: Path):
+    target = tmp_path / "x.dbc"
+    _fetch(_client(ProbeFTP()), target)
+    _drop_source_meta(target)  # sidecar como o de antes do MDTM ser gravado
+    before = json.loads(Path(str(target) + ".manifest.json").read_text())
+
+    fake = ProbeFTP(mdtm="213 20200101000000", size=10)
+    assert _fetch(_client(fake), target) == target
+    assert fake.retr_calls == 0
+
+    assert _meta(target) == {
+        "last_modified": "2020-01-01T00:00:00Z",
+        "modified_source": "mdtm",
+        "content_length": 10,
+    }
+    after = json.loads(Path(str(target) + ".manifest.json").read_text())
+    for key in ("sha256", "size_bytes", "fetched_at", "url"):
+        assert after[key] == before[key]
+
+
+def test_existing_file_without_sidecar_creates_none(tmp_path: Path):
+    target = tmp_path / "x.dbc"
+    target.write_bytes(b"helloworld")
+    fake = ProbeFTP(mdtm="213 20200101000000")
+    _fetch(_client(fake), target)
+    assert fake.retr_calls == 0
+    assert not Path(str(target) + ".manifest.json").exists()
+
+
+def test_existing_file_does_not_overwrite_recorded_values(tmp_path: Path):
+    target = tmp_path / "x.dbc"
+    _fetch(_client(ProbeFTP(size=10)), target)
+    before = _meta(target)
+    fake = ProbeFTP(mdtm="213 20200101000000", size=99)
+    _fetch(_client(fake), target)
+    assert _meta(target) == before
+    assert "SIZE" not in fake.log  # já gravado: não pergunta de novo
+
+
+def test_sidecar_only_current_gets_mdtm_and_size(tmp_path: Path):
+    target = _legacy_sidecar(tmp_path)
+    fake = ProbeFTP(size=10, mdtm="213 20260101000000")
+    _fetch(_client(fake), target)
+    assert fake.retr_calls == 0 and not target.exists()
+    assert _meta(target) == {
+        "last_modified": "2026-01-01T00:00:00Z",
+        "modified_source": "mdtm",
+        "content_length": 10,
+    }
+
+
+def test_sidecar_only_with_listing_values_records_them_as_list(tmp_path: Path):
+    target = _legacy_sidecar(tmp_path)
+    fake = ProbeFTP()
+    _fetch(
+        _client(fake),
+        target,
+        remote_size=10,
+        remote_modified=dt.datetime(2026, 1, 1, tzinfo=dt.UTC),
+    )
+    assert fake.opens == 0
+    assert _meta(target) == {
+        "last_modified": "2026-01-01T00:00:00Z",
+        "modified_source": "list",
+        "content_length": 10,
+    }
+
+
+def test_list_is_the_fallback_when_mdtm_fails(tmp_path: Path):
+    fake = ListFTP(
+        list_lines=[
+            "04-25-16  10:30AM       123456 other.dbc",
+            "04-25-16  10:30AM       10 x.dbc",
+        ],
+        mdtm=ftplib.error_perm("500 MDTM not understood"),
+        size=ftplib.error_perm("550 no SIZE"),
+    )
+    target = tmp_path / "x.dbc"
+    _fetch(_client(fake), target)
+    assert fake.list_calls == ["LIST pub/x.dbc"]
+    assert _meta(target) == {
+        "last_modified": "2016-04-25T10:30:00Z",
+        "modified_source": "list",
+        "content_length": 10,
+    }
+
+
+def test_list_fallback_failure_leaves_no_date(tmp_path: Path):
+    fake = ListFTP(
+        list_lines=ftplib.error_perm("500 LIST not allowed"),
+        mdtm=ftplib.error_perm("500 no MDTM"),
+        size=10,
+    )
+    target = tmp_path / "x.dbc"
+    _fetch(_client(fake), target)
+    assert _meta(target) == {"content_length": 10}
+
+
+def test_mdtm_wins_over_list_and_list_is_not_even_asked(tmp_path: Path):
+    fake = ListFTP(list_lines=["04-25-16  10:30AM       10 x.dbc"])
+    _fetch(_client(fake), tmp_path / "x.dbc")
+    assert fake.list_calls == []
+    assert _meta(tmp_path / "x.dbc")["modified_source"] == "mdtm"
+
+
+def test_callers_date_is_used_when_mdtm_fails(tmp_path: Path):
+    fake = ListFTP(
+        list_lines=["04-25-16  10:30AM       10 x.dbc"],
+        mdtm=ftplib.error_perm("500 no MDTM"),
+    )
+    target = tmp_path / "x.dbc"
+    _fetch(
+        _client(fake),
+        target,
+        source_modified=dt.datetime(2026, 11, 30, tzinfo=dt.UTC),
+        modified_source="catalogo",
+    )
+    assert fake.list_calls == []  # o chamador já trouxe a data
+    meta = _meta(target)
+    assert meta["last_modified"] == "2026-11-30T00:00:00Z"
+    assert meta["modified_source"] == "catalogo"
+
+
+def test_server_mdtm_wins_over_the_callers_date(tmp_path: Path):
+    target = tmp_path / "x.dbc"
+    _fetch(
+        _client(ProbeFTP()),
+        target,
+        source_modified=dt.datetime(2026, 11, 30, tzinfo=dt.UTC),
+        modified_source="catalogo",
+    )
+    meta = _meta(target)
+    assert meta["last_modified"] == "2024-01-01T12:00:00Z"
+    assert meta["modified_source"] == "mdtm"
+
+
+def test_listing_remote_values_are_recorded_when_mdtm_fails(tmp_path: Path):
+    fake = ProbeFTP(
+        mdtm=ftplib.error_perm("500 no MDTM"), size=ftplib.error_perm("550")
+    )
+    target = tmp_path / "x.dbc"
+    _fetch(
+        _client(fake),
+        target,
+        remote_size=10,
+        remote_modified=dt.datetime(2016, 4, 25, 10, 30, tzinfo=dt.UTC),
+    )
+    assert _meta(target) == {
+        "last_modified": "2016-04-25T10:30:00Z",
+        "modified_source": "list",
+        "content_length": 10,
+    }
+
+
+def test_old_ftp_sidecar_with_iso_plus_offset_still_loads(tmp_path: Path):
+    target = _sidecar_only(tmp_path)
+    sidecar = Path(str(target) + ".manifest.json")
+    data = json.loads(sidecar.read_text())
+    data["source_meta"] = {"last_modified": "2024-01-01T12:00:00+00:00"}
+    sidecar.write_text(json.dumps(data))
+    fake = ProbeFTP(size=10)
+    _fetch(_client(fake), target)
+    assert fake.retr_calls == 0  # a regra de frescor aceita o formato antigo
+    assert (
+        _meta(target)["modified_source"] == "mdtm"
+    )  # mesmo instante: rótulo preenchido
+
+
+def test_sidecar_with_non_mdtm_date_is_judged_by_fetched_at_not_equality(
+    tmp_path: Path,
+):
+    """Data do catálogo/LIST gravada: a igualdade com o MDTM nunca bateria e o
+    arquivo seria rebaixado para sempre."""
+    target = _sidecar_only(tmp_path)
+    sidecar = Path(str(target) + ".manifest.json")
+    data = json.loads(sidecar.read_text())
+    data["source_meta"] = {
+        "last_modified": "2026-11-30T00:00:00Z",
+        "modified_source": "catalogo",
+    }
+    sidecar.write_text(json.dumps(data))
+    fake = ProbeFTP(size=10, mdtm="213 20240101120000")
+    _fetch(_client(fake), target)
+    assert fake.retr_calls == 0
+
+
+def test_sidecar_with_mdtm_label_still_requires_equality(tmp_path: Path):
+    target = _sidecar_only(tmp_path)
+    fake = ProbeFTP(size=10, mdtm="213 20231231000000")  # diferente (mais velha)
+    _fetch(_client(fake), target)
+    assert fake.retr_calls == 1
+
+
+def test_enrichment_error_never_causes_a_redownload(tmp_path: Path, monkeypatch):
+    import quantilica.core.ftp as ftp_mod
+
+    target = tmp_path / "x.dbc"
+    _fetch(_client(ProbeFTP()), target)
+
+    def boom(**kwargs):
+        raise RuntimeError("enrichment broke")
+
+    monkeypatch.setattr(ftp_mod, "_ftp_source_meta", boom)
+    fake = ProbeFTP(mdtm="213 20200101000000")
+    _fetch(_client(fake), target)
+    assert fake.retr_calls == 0
+    # idem no ramo "só sidecar"
+    target.unlink()
+    fake = ProbeFTP(size=10)
+    _fetch(_client(fake), target)
+    assert fake.retr_calls == 0
+
+
+def test_size_is_not_asked_when_the_caller_passed_remote_size(tmp_path: Path):
+    target = tmp_path / "x.dbc"
+    _fetch(_client(ProbeFTP()), target)
+    _drop_source_meta(target)
+    fake = ProbeFTP(mdtm="213 20200101000000", size=99)
+    _fetch(_client(fake), target, remote_size=10)
+    assert "SIZE" not in fake.log and "TYPE I" not in fake.log
+    assert _meta(target)["content_length"] == 10
+
+
+def test_refused_size_is_not_repeated_every_run(tmp_path: Path):
+    target = tmp_path / "x.dbc"
+    _fetch(_client(ProbeFTP()), target)
+    _drop_source_meta(target)
+    refusing = dict(mdtm="213 20200101000000", size=ftplib.error_perm("550 no SIZE"))
+    first = ProbeFTP(**refusing)
+    _fetch(_client(first), target)
+    assert "SIZE" in first.log
+    assert "content_length" not in _meta(target)
+    second = ProbeFTP(**refusing)
+    _fetch(_client(second), target)
+    assert "SIZE" not in second.log and "TYPE I" not in second.log
+    assert second.retr_calls == 0
+
+
+def test_list_fallback_runs_after_the_download(tmp_path: Path):
+    """Um LIST que trava não pode impedir o download."""
+
+    class LoggedListFTP(ListFTP):
+        def retrlines(self, cmd, callback=None):
+            self.log.append("LIST")
+            return super().retrlines(cmd, callback)
+
+    fake = LoggedListFTP(
+        list_lines=["04-25-16  10:30AM       10 x.dbc"],
+        mdtm=ftplib.error_perm("500 no MDTM"),
+    )
+    target = tmp_path / "x.dbc"
+    _fetch(_client(fake), target)
+    assert fake.log.index("RETR") < fake.log.index("LIST")
+    assert _meta(target)["modified_source"] == "list"
+
+    class HangingListFTP(ListFTP):
+        def retrlines(self, cmd, callback=None):
+            raise TimeoutError("LIST hung")
+
+    target2 = tmp_path / "y.dbc"
+    fake2 = HangingListFTP(mdtm=ftplib.error_perm("500 no MDTM"))
+    _fetch(_client(fake2), target2)
+    assert target2.read_bytes() == b"helloworld"
 
 
 # ---------------------------------------------------------------------------
