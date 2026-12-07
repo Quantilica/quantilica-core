@@ -63,6 +63,7 @@ def test_apelidos_validacao():
 
 
 def test_cadencia_e_homepage():
+    assert "weekdays" in CADENCIAS
     for c in CADENCIAS:
         assert _info(cadencia=c).cadencia == c
     with pytest.raises(RegistryError, match="cadência"):

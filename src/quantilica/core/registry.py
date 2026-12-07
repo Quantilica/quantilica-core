@@ -92,10 +92,13 @@ DOCS_PASTAS: tuple[str, ...] = (
 )
 
 #: Vocabulário de cadência esperada (o mesmo de ``expected_cadence`` nos
-#: manifestos e do cálculo de atraso em ``quantilica manifests``), mais
+#: manifestos e do cálculo de atraso em ``quantilica manifests``), incluindo
+#: ``weekdays`` para coleta apenas em dias úteis (segunda a sexta) e
 #: ``irregular`` para fonte sem periodicidade fixa (sorteios, cargas avulsas):
 #: declara que não há prazo de frescor, diferente de ``None`` (não informado).
-Cadencia = Literal["daily", "weekly", "monthly", "quarterly", "yearly", "irregular"]
+Cadencia = Literal[
+    "daily", "weekdays", "weekly", "monthly", "quarterly", "yearly", "irregular"
+]
 CADENCIAS: tuple[str, ...] = get_args(Cadencia)
 
 #: Vocabulário de redistribuição dos dados da fonte. ``None`` = não avaliada.
