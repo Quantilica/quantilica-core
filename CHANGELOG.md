@@ -7,6 +7,12 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-07
+
+### Adicionado
+
+- `Cadencia` e `CADENCIAS` em `quantilica.core.registry` passam a aceitar `"weekdays"` para coletores com atualização apenas em dias úteis.
+
 ## [0.29.0] - 2026-12-06
 
 ### Adicionado
