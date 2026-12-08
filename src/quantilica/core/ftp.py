@@ -388,6 +388,11 @@ def _ftp_source_meta(
     > the caller's ``remote_modified`` (from its listing, ``"list"`` unless it
     says otherwise) > this client's own ``LIST``. The size comes from ``SIZE``,
     then ``LIST``, then the caller's ``remote_size``.
+
+    A date is never labelled ``coleta`` ("there is no date"): for
+    ``remote_modified`` a ``coleta`` label becomes ``list``; for
+    ``source_modified``, whose origin the client cannot guess, it is dropped
+    (unlabelled).
     """
     modified: dt.datetime | None
     origin: str | None
@@ -395,9 +400,13 @@ def _ftp_source_meta(
         modified, origin = mdtm, ModifiedSource.MDTM.value
     elif source_modified is not None:
         modified, origin = source_modified, modified_source
+        if origin == ModifiedSource.COLETA.value:
+            origin = None
     elif remote_modified is not None:
         modified = remote_modified
-        origin = modified_source or ModifiedSource.LIST.value
+        origin = ModifiedSource.LIST.value
+        if modified_source and modified_source != ModifiedSource.COLETA.value:
+            origin = modified_source
     elif listed is not None:
         modified, origin = listed[1], ModifiedSource.LIST.value
     else:

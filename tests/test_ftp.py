@@ -624,6 +624,37 @@ def test_callers_date_is_used_when_mdtm_fails(tmp_path: Path):
     assert meta["modified_source"] == "catalogo"
 
 
+def test_listing_date_is_never_labelled_coleta(tmp_path: Path):
+    fake = ProbeFTP(
+        mdtm=ftplib.error_perm("500 no MDTM"), size=ftplib.error_perm("550")
+    )
+    target = tmp_path / "x.dbc"
+    _fetch(
+        _client(fake),
+        target,
+        remote_size=10,
+        remote_modified=dt.datetime(2016, 4, 25, 10, 30, tzinfo=dt.UTC),
+        modified_source="coleta",
+    )
+    meta = _meta(target)
+    assert meta["last_modified"] == "2016-04-25T10:30:00Z"
+    assert meta["modified_source"] == "list"
+
+
+def test_callers_date_is_never_labelled_coleta(tmp_path: Path):
+    fake = ProbeFTP(mdtm=ftplib.error_perm("500 no MDTM"))
+    target = tmp_path / "x.dbc"
+    _fetch(
+        _client(fake),
+        target,
+        source_modified=dt.datetime(2026, 11, 30, tzinfo=dt.UTC),
+        modified_source="coleta",
+    )
+    meta = _meta(target)
+    assert meta["last_modified"] == "2026-11-30T00:00:00Z"
+    assert "modified_source" not in meta
+
+
 def test_server_mdtm_wins_over_the_callers_date(tmp_path: Path):
     target = tmp_path / "x.dbc"
     _fetch(
