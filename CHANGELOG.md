@@ -7,6 +7,10 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Corrigido
+
+- `enrich_sidecar_source_meta`: a procedência `coleta` ("não há data") passa a ceder quando o enriquecimento preenche um `last_modified` que estava ausente; o rótulo que chega substitui `coleta`, em vez de a data entrar e o rótulo continuar `coleta`. Um `coleta` sem data chegando, e um rótulo `coleta` que chega, não mudam nada.
+
 ## [0.30.0] - 2026-12-07
 
 ### Adicionado

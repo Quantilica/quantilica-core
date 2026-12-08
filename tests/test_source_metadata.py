@@ -249,6 +249,75 @@ def test_modified_source_is_only_filled_with_its_own_date(tmp_path: Path):
     assert read_sidecar_source_meta(target).modified_source == "mdtm"  # type: ignore[union-attr]
 
 
+def _sidecar_with_meta(target: Path, meta: dict) -> None:
+    target.write_bytes(b"abc")
+    _plain_sidecar(target)
+    path = manifest_sidecar_path(target)
+    data = json.loads(path.read_text())
+    data["source_meta"] = meta
+    path.write_text(json.dumps(data))
+
+
+@pytest.mark.parametrize("label", ["header", "mdtm", "list", "api"])
+def test_coleta_yields_to_the_label_of_a_date_filled_now(tmp_path: Path, label: str):
+    target = tmp_path / "f.bin"
+    _sidecar_with_meta(target, {"modified_source": "coleta", "etag": '"e"'})
+
+    changed = enrich_sidecar_source_meta(
+        target,
+        SourceMetadata(last_modified="2020-01-01T00:00:00Z", modified_source=label),
+    )
+
+    assert changed is True
+    meta = read_sidecar_source_meta(target)
+    assert meta is not None
+    assert meta.last_modified == "2020-01-01T00:00:00Z"
+    assert meta.modified_source == label
+    assert meta.etag == '"e"'
+
+
+def test_coleta_without_a_date_arriving_stays_coleta(tmp_path: Path):
+    target = tmp_path / "f.bin"
+    _sidecar_with_meta(target, {"modified_source": "coleta"})
+
+    # A label alone (no date) must not replace "coleta"...
+    assert (
+        enrich_sidecar_source_meta(target, SourceMetadata(modified_source="header"))
+        is False
+    )
+    # ... nor does an incoming "coleta" with an incoming date.
+    assert (
+        enrich_sidecar_source_meta(
+            target,
+            SourceMetadata(
+                last_modified="2020-01-01T00:00:00Z", modified_source="coleta"
+            ),
+        )
+        is True
+    )
+    meta = read_sidecar_source_meta(target)
+    assert meta is not None
+    assert meta.modified_source == "coleta"
+
+
+def test_coleta_next_to_a_recorded_date_is_left_alone(tmp_path: Path):
+    target = tmp_path / "f.bin"
+    _sidecar_with_meta(
+        target,
+        {"last_modified": "2016-04-25T10:00:00Z", "modified_source": "coleta"},
+    )
+
+    # The date was already there before this call: only a fill-in relabels.
+    enrich_sidecar_source_meta(
+        target,
+        SourceMetadata(last_modified="2020-01-01T00:00:00Z", modified_source="header"),
+    )
+    meta = read_sidecar_source_meta(target)
+    assert meta is not None
+    assert meta.last_modified == "2016-04-25T10:00:00Z"
+    assert meta.modified_source == "coleta"
+
+
 # --------------------------------------------------------------------------
 # HTTP: what a download records
 # --------------------------------------------------------------------------

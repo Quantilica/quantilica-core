@@ -853,6 +853,10 @@ def enrich_sidecar_source_meta(
     ``last_modified``, or its unlabelled ``last_modified`` is the very instant
     of the incoming one and the incoming label is ``header`` or ``mdtm`` (a
     lower-precision label such as ``list`` never relabels a recorded date).
+    The one recorded label that yields is ``coleta`` ("there is no date, the
+    collection time stands in"): when this call fills a ``last_modified`` that
+    was absent, the incoming label replaces ``coleta`` (an incoming ``coleta``
+    never does, and a ``coleta`` that stays without a date stays as it is).
     The sidecar's mtime and permissions are kept as they were.
 
     Args:
@@ -881,9 +885,19 @@ def enrich_sidecar_source_meta(
     for spec in fields(SourceMetadata):
         name = spec.name
         new_value = getattr(source_meta, name)
-        if new_value is None or merged.get(name) is not None:
+        if new_value is None:
             continue
-        if name == "modified_source" and not _modified_source_applies(
+        if merged.get(name) is not None:
+            # ``coleta`` says "no date": a date that arrives now makes it stale.
+            if not (
+                name == "modified_source"
+                and merged[name] == ModifiedSource.COLETA.value
+                and original_lm is None
+                and merged.get("last_modified") is not None
+                and new_value != ModifiedSource.COLETA.value
+            ):
+                continue
+        elif name == "modified_source" and not _modified_source_applies(
             original_lm, source_meta.last_modified, new_value
         ):
             continue
