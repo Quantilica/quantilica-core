@@ -46,8 +46,9 @@ dataset:
   unidade: uma venda
   granularidade: {{espacial: Brasil, temporal: mês}}
   formato_bruto: CSV, latin-1, ponto e vírgula
-  lake: {{estado: {estado}, particoes: {particoes}, chave: [id_venda], colunas: 3}}
-  unidades_de_medida: {unidades}
+  lake: {{estado: {estado}, particoes: {particoes}, chave: [id_venda],
+    colunas: 3{falta}}}
+{colecao}  unidades_de_medida: {unidades}
   dados_pessoais: nenhum
   eras:
     - {{desde: 2022-01, mudanca: "novo layout"}}
@@ -76,6 +77,8 @@ def page(
     variables: str = VARS,
     sections: list[str] | None = None,
     marker: bool = True,
+    falta: str | None = None,
+    colecao: str | None = None,
 ) -> str:
     text = HEADER.format(
         id=id,
@@ -84,6 +87,8 @@ def page(
         estado=estado,
         particoes=particoes,
         unidades=unidades,
+        falta=f', falta: "{falta}"' if falta else "",
+        colecao=f"  colecao: {colecao}\n" if colecao else "",
     )
     text += "\n# Vendas\n\n"
     for title in sections or SECTIONS:
@@ -318,6 +323,200 @@ def test_assert_lists_problems(tmp_path: Path) -> None:
     docs = make_docs(tmp_path, readme=False)
     with pytest.raises(AssertionError, match="página da fonte ausente"):
         assert_fetcher_docs(docs, ["vendas"], "alfa")
+
+
+# --- estados, coleção, gramática do id e strict ---------------------------------
+
+
+def lake_page(docs: Path, name: str, text: str) -> None:
+    (docs / "datasets" / f"{name}.md").write_text(text, encoding="utf-8")
+
+
+def test_estados_are_four() -> None:
+    from quantilica.core.docs import LAKE_ESTADOS
+
+    assert LAKE_ESTADOS == ("convertido", "parcial", "so-bruto", "catalogado")
+
+
+def test_header_parses_colecao_and_falta(tmp_path: Path) -> None:
+    docs = make_docs(
+        tmp_path,
+        page(estado="parcial", falta="anexos de 2010 a 2015", colecao="vendas"),
+    )
+    header, _ = parse_dataset_page(docs / "datasets" / "vendas.md")
+    assert header.colecao == "vendas"
+    assert header.lake_falta == "anexos de 2010 a 2015"
+    assert header.parcial and not header.convertido and not header.catalogado
+
+
+def test_header_without_new_fields(tmp_path: Path) -> None:
+    docs = make_docs(tmp_path)
+    header, _ = parse_dataset_page(docs / "datasets" / "vendas.md")
+    assert header.colecao is None
+    assert header.lake_falta is None
+
+
+def test_parcial_with_falta_is_clean(tmp_path: Path) -> None:
+    docs = make_docs(tmp_path, page(estado="parcial", falta="metade do bruto"))
+    assert check_fetcher_docs(docs, ["vendas"], "alfa") == []
+    assert check_fetcher_docs(docs, ["vendas"], "alfa", strict=True) == []
+
+
+def test_parcial_without_falta_warns_then_errors_strict(tmp_path: Path) -> None:
+    docs = make_docs(tmp_path, page(estado="parcial"))
+    problems = check_fetcher_docs(docs, ["vendas"], "alfa")
+    assert messages(problems) == ""
+    assert "lake.falta" in messages(problems, "warning")
+    assert_fetcher_docs(docs, ["vendas"], "alfa")
+    strict = check_fetcher_docs(docs, ["vendas"], "alfa", strict=True)
+    assert "lake.falta" in messages(strict)
+    with pytest.raises(AssertionError, match="lake.falta"):
+        assert_fetcher_docs(docs, ["vendas"], "alfa", strict=True)
+
+
+def test_parcial_gets_convertido_checks_as_warnings(tmp_path: Path) -> None:
+    variables = VARS.replace("| `uf` | UF | string | estado | | |\n", "")
+    docs = make_docs(
+        tmp_path,
+        page(estado="parcial", falta="x", particoes="[ano]", variables=variables),
+    )
+    problems = check_fetcher_docs(docs, ["vendas"], "alfa")
+    assert messages(problems) == ""
+    warned = messages(problems, "warning")
+    assert "partições" in warned
+    assert "fora do dicionário: uf" in warned
+    assert_fetcher_docs(docs, ["vendas"], "alfa")
+    strict = messages(check_fetcher_docs(docs, ["vendas"], "alfa", strict=True))
+    assert "partições" in strict
+    assert "fora do dicionário: uf" in strict
+
+
+def test_parcial_without_schema(tmp_path: Path) -> None:
+    docs = make_docs(tmp_path, page(estado="parcial", falta="x"), schema=None)
+    problems = check_fetcher_docs(docs, ["vendas"], "alfa")
+    assert messages(problems) == ""
+    assert "parcial sem esquema" in messages(problems, "warning")
+    assert "parcial sem esquema" in messages(
+        check_fetcher_docs(docs, ["vendas"], "alfa", strict=True)
+    )
+
+
+def catalogado_page(**kwargs) -> str:
+    return page(estado="catalogado", particoes="null", **kwargs).replace(
+        "chave: [id_venda], colunas: 3", "chave: null, colunas: null"
+    )
+
+
+def test_catalogado_page_without_declaration_is_allowed(tmp_path: Path) -> None:
+    docs = make_docs(tmp_path, page(), schema=SCHEMA)
+    lake_page(docs, "futuro", catalogado_page(id="futuro"))
+    problems = check_fetcher_docs(docs, ["vendas"], "alfa")
+    assert problems == []
+    assert check_fetcher_docs(docs, ["vendas"], "alfa", strict=True) == []
+
+
+def test_catalogado_page_is_still_structurally_checked(tmp_path: Path) -> None:
+    docs = make_docs(tmp_path)
+    lake_page(docs, "futuro", catalogado_page(id="outro", marker=False))
+    out = messages(check_fetcher_docs(docs, ["vendas"], "alfa"))
+    assert "id 'outro'" in out
+    assert "gerado:ficha" in out
+
+
+def test_noncatalogado_orphan_page_still_errors(tmp_path: Path) -> None:
+    docs = make_docs(tmp_path)
+    lake_page(docs, "solta", page(id="solta", estado="so-bruto", particoes="null"))
+    assert "página sem dataset correspondente" in messages(
+        check_fetcher_docs(docs, ["vendas"], "alfa")
+    )
+
+
+def test_catalogado_with_schema_warns_then_errors_strict(tmp_path: Path) -> None:
+    docs = make_docs(tmp_path, catalogado_page(id="vendas"))
+    problems = check_fetcher_docs(docs, [], "alfa")
+    assert messages(problems) == ""
+    assert "catalogado não pode ter esquema" in messages(problems, "warning")
+    strict = check_fetcher_docs(docs, [], "alfa", strict=True)
+    assert "catalogado não pode ter esquema" in messages(strict)
+
+
+def test_catalogado_declared_by_converter_warns(tmp_path: Path) -> None:
+    docs = make_docs(tmp_path, catalogado_page(id="vendas"), schema=None)
+    problems = check_fetcher_docs(docs, ["vendas"], "alfa")
+    assert messages(problems) == ""
+    assert "catalogado declarado pelo conversor" in messages(problems, "warning")
+    assert "catalogado declarado" in messages(
+        check_fetcher_docs(docs, ["vendas"], "alfa", strict=True)
+    )
+
+
+def test_schema_without_page(tmp_path: Path) -> None:
+    docs = make_docs(tmp_path)
+    (docs / "datasets" / "fantasma.schema.json").write_text(
+        json.dumps(SCHEMA), encoding="utf-8"
+    )
+    problems = check_fetcher_docs(docs, ["vendas"], "alfa")
+    assert messages(problems) == ""
+    assert "sem página correspondente" in messages(problems, "warning")
+    assert "sem página correspondente" in messages(
+        check_fetcher_docs(docs, ["vendas"], "alfa", strict=True)
+    )
+
+
+def test_dataset_id_grammar_warns_then_errors_strict(tmp_path: Path) -> None:
+    docs = make_docs(tmp_path, page(id="vendas_2020"))
+    (docs / "datasets" / "vendas.md").rename(docs / "datasets" / "vendas_2020.md")
+    (docs / "datasets" / "vendas.schema.json").rename(
+        docs / "datasets" / "vendas_2020.schema.json"
+    )
+    problems = check_fetcher_docs(docs, ["vendas_2020"], "alfa")
+    assert messages(problems) == ""
+    warned = messages(problems, "warning")
+    assert "gramatica" in warned
+    assert "periodo" in warned
+    strict = messages(check_fetcher_docs(docs, ["vendas_2020"], "alfa", strict=True))
+    assert "gramatica" in strict and "periodo" in strict
+
+
+def test_dataset_id_repeats_source(tmp_path: Path) -> None:
+    docs = make_docs(tmp_path, page(id="vendas-alfa"))
+    (docs / "datasets" / "vendas.md").rename(docs / "datasets" / "vendas-alfa.md")
+    (docs / "datasets" / "vendas.schema.json").rename(
+        docs / "datasets" / "vendas-alfa.schema.json"
+    )
+    problems = check_fetcher_docs(docs, ["vendas-alfa"], "alfa")
+    assert "repeticao" in messages(problems, "warning")
+
+
+def test_declared_dataset_without_page_also_checked(tmp_path: Path) -> None:
+    docs = make_docs(tmp_path)
+    problems = check_fetcher_docs(docs, ["vendas", "Ruim_2020"], "alfa")
+    assert "dataset declarado sem página" in messages(problems)
+    assert "gramatica" in messages(problems, "warning")
+
+
+def test_colecao_from_header_allows_long_id(tmp_path: Path) -> None:
+    long_id = "tabela-" + "x" * 50
+    docs = make_docs(tmp_path, page(id=long_id, colecao="tabela"))
+    (docs / "datasets" / "vendas.md").rename(docs / "datasets" / f"{long_id}.md")
+    (docs / "datasets" / "vendas.schema.json").rename(
+        docs / "datasets" / f"{long_id}.schema.json"
+    )
+    assert check_fetcher_docs(docs, [long_id], "alfa") == []
+
+
+def test_colecao_header_without_prefix_warns(tmp_path: Path) -> None:
+    docs = make_docs(tmp_path, page(colecao="outra"))
+    problems = check_fetcher_docs(docs, ["vendas"], "alfa")
+    assert "colecao" in messages(problems, "warning")
+    assert messages(problems) == ""
+
+
+def test_strict_does_not_change_existing_warnings(tmp_path: Path) -> None:
+    docs = make_docs(tmp_path, page(unidades="null"))
+    strict = check_fetcher_docs(docs, ["vendas"], "alfa", strict=True)
+    assert messages(strict) == ""
+    assert "unidades_de_medida" in messages(strict, "warning")
 
 
 # --- ficha ----------------------------------------------------------------------

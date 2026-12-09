@@ -7,6 +7,16 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Adicionado
+
+- `quantilica.core.identifiers`: gramática do identificador de dataset, em funções puras. `check_dataset_id` confere o id (kebab em minúsculas, sem ano, sem repetir o id da fonte, até 40 caracteres, ou 64 para `<coleção>-<tabela>`, e o prefixo da coleção); `derive_alias` (nome da view: `-` vira `_`); `entry_id` (nome do arquivo bruto sem carimbo nem extensão, coerente com `file_key` e `build_stamped_filename`); `check_lake_linkage` (todo dataset do lake liga-se a uma pasta do bruto por igualdade, coleção ou partes, e toda pasta do bruto a um dataset, exceto as que começam por `_`); `check_declared_outputs` (dataset gravado e não declarado, e o inverso). Cada achado é um `IdProblem` com `warning` por padrão e `error` com `strict=True`.
+- `quantilica.core.docs`: o estado `catalogado` (conhecido e não coletado: a página pode existir sem o id estar em `datasets` e não tem esquema), o campo opcional `dataset.colecao` no cabeçalho e o campo `lake.falta`, que o estado `parcial` passa a exigir.
+- `check_fetcher_docs` e `assert_fetcher_docs` ganham o parâmetro `strict` (só por nome, padrão `False`). Regras novas, todas avisos por padrão e erros com `strict=True`: o id de cada página e de cada dataset declarado passa por `check_dataset_id` (com `colecao` do cabeçalho); `parcial` sem `lake.falta`; `parcial` recebe as verificações de `convertido` (esquema, partições, dicionário); `catalogado` com `.schema.json` ou declarado pelo conversor; `.schema.json` sem página correspondente.
+
+### Alterado
+
+- `check_fetcher_docs`: uma página `catalogado` fora de `datasets` deixa de ser erro ("página sem dataset correspondente"); as demais páginas sem dataset continuam erro. As regras que já eram erro continuam erro.
+
 ### Corrigido
 
 - `FtpClient.download_with_manifest`: uma data que existe nunca sai com a procedência `coleta`. Com `remote_modified` (listagem do chamador) e `modified_source="coleta"`, vale `list`; com `source_modified` e `modified_source="coleta"`, a data é gravada sem rótulo (o cliente não tem como adivinhar a origem).
