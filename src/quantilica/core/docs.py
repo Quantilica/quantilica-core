@@ -58,7 +58,8 @@ Estados de ``lake.estado`` (:data:`LAKE_ESTADOS`):
 - ``convertido``: está no lake; exige esquema, partições e dicionário;
 - ``parcial``: está no lake, mas falta converter parte do bruto; exige o mesmo
   que ``convertido`` e o campo ``lake.falta`` (o que falta);
-- ``so-bruto``: é coletado e não vai ao lake; sem esquema;
+- ``so-bruto``: é coletado e não vai ao lake; a página pode existir sem o id
+  estar em ``datasets`` (o conversor declara só o que grava) e não tem esquema;
 - ``catalogado``: conhecido e não coletado; a página pode existir sem o id estar
   em ``datasets``, não tem esquema e o conversor não o declara.
 
@@ -67,7 +68,8 @@ dataset é uma tabela (ver :mod:`quantilica.core.identifiers`).
 
 Regras de verificação (seção 6 da norma), todas erros, exceto onde indicado:
 
-- página sem dataset (salvo página ``catalogado``) e dataset sem página;
+- página sem dataset (salvo página ``so-bruto`` ou ``catalogado``) e dataset
+  sem página;
   ``docs/README.md`` ausente;
 - cabeçalho fora do esquema; ``id`` e ``fonte`` diferentes do nome do arquivo
   e do ``source_id``;
@@ -95,7 +97,8 @@ com ``strict=True`` em :func:`check_fetcher_docs` e :func:`assert_fetcher_docs`:
 - ``parcial`` sem ``lake.falta``; para ``parcial`` as verificações de esquema,
   partições, dicionário e unidades são as de ``convertido``, mas valem como
   avisos (erros com ``strict``), porque o estado não tinha definição antes;
-- ``catalogado`` com ``<id>.schema.json``, ou declarado pelo conversor;
+- ``catalogado`` ou ``so-bruto`` com ``<id>.schema.json``, ou declarado pelo
+  conversor;
 - ``<id>.schema.json`` sem página correspondente.
 """
 
@@ -218,6 +221,10 @@ class DatasetDocHeader:
     @property
     def catalogado(self) -> bool:
         return self.lake_estado == "catalogado"
+
+    @property
+    def so_bruto(self) -> bool:
+        return self.lake_estado == "so-bruto"
 
 
 # --- cabeçalho -----------------------------------------------------------------
@@ -879,7 +886,8 @@ def check_fetcher_docs(
         except DocFormatError:
             err(f"docs/datasets/{stem}.md", "página sem dataset correspondente")
             continue
-        if header_.catalogado:
+        if header_.catalogado or header_.so_bruto:
+            # Fora do lake por definição: o conversor só declara o que grava.
             parsed[stem] = (header_, titles_)
             to_check.append(stem)
         else:
@@ -934,6 +942,17 @@ def check_fetcher_docs(
                 )
             if schema_path.is_file():
                 new(rel_schema, "dataset catalogado não pode ter esquema de referência")
+            continue
+
+        if header.so_bruto:
+            if dataset in declared:
+                new(
+                    rel,
+                    "dataset so-bruto declarado pelo conversor; o conversor declara "
+                    "só o que grava no lake",
+                )
+            if schema_path.is_file():
+                new(rel_schema, "dataset so-bruto não tem esquema de referência")
             continue
 
         if header.parcial and not header.lake_falta:

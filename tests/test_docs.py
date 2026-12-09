@@ -281,7 +281,8 @@ def test_so_bruto_does_not_need_schema(tmp_path: Path) -> None:
     text = (docs / "datasets" / "vendas.md").read_text(encoding="utf-8")
     text = text.replace("chave: [id_venda], colunas: 3", "chave: null, colunas: null")
     (docs / "datasets" / "vendas.md").write_text(text, encoding="utf-8")
-    assert check_fetcher_docs(docs, ["vendas"], "alfa") == []
+    # so-bruto não vai ao lake: o conversor não o declara e não há esquema.
+    assert check_fetcher_docs(docs, [], "alfa") == []
 
 
 def test_partitions_must_match_schema(tmp_path: Path) -> None:
@@ -423,12 +424,42 @@ def test_catalogado_page_is_still_structurally_checked(tmp_path: Path) -> None:
     assert "gerado:ficha" in out
 
 
-def test_noncatalogado_orphan_page_still_errors(tmp_path: Path) -> None:
+def test_converted_orphan_page_still_errors(tmp_path: Path) -> None:
     docs = make_docs(tmp_path)
-    lake_page(docs, "solta", page(id="solta", estado="so-bruto", particoes="null"))
+    lake_page(docs, "solta", page(id="solta"))
     assert "página sem dataset correspondente" in messages(
         check_fetcher_docs(docs, ["vendas"], "alfa")
     )
+
+
+def so_bruto_page(**kwargs) -> str:
+    return page(estado="so-bruto", particoes="null", **kwargs).replace(
+        "chave: [id_venda], colunas: 3", "chave: null, colunas: null"
+    )
+
+
+def test_so_bruto_page_without_declaration_is_allowed(tmp_path: Path) -> None:
+    docs = make_docs(tmp_path, page(), schema=SCHEMA)
+    lake_page(docs, "anexos", so_bruto_page(id="anexos"))
+    assert check_fetcher_docs(docs, ["vendas"], "alfa") == []
+    assert check_fetcher_docs(docs, ["vendas"], "alfa", strict=True) == []
+
+
+def test_so_bruto_declared_by_converter_warns(tmp_path: Path) -> None:
+    docs = make_docs(tmp_path, so_bruto_page(id="vendas"), schema=None)
+    problems = check_fetcher_docs(docs, ["vendas"], "alfa")
+    assert messages(problems) == ""
+    assert "so-bruto declarado pelo conversor" in messages(problems, "warning")
+    assert "so-bruto declarado" in messages(
+        check_fetcher_docs(docs, ["vendas"], "alfa", strict=True)
+    )
+
+
+def test_so_bruto_with_schema_warns(tmp_path: Path) -> None:
+    docs = make_docs(tmp_path, so_bruto_page(id="vendas"))
+    problems = check_fetcher_docs(docs, [], "alfa")
+    assert messages(problems) == ""
+    assert "so-bruto não tem esquema" in messages(problems, "warning")
 
 
 def test_catalogado_with_schema_warns_then_errors_strict(tmp_path: Path) -> None:

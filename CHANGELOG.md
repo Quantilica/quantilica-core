@@ -15,7 +15,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ### Alterado
 
-- `check_fetcher_docs`: uma página `catalogado` fora de `datasets` deixa de ser erro ("página sem dataset correspondente"); as demais páginas sem dataset continuam erro. As regras que já eram erro continuam erro.
+- `check_fetcher_docs`: uma página `catalogado` ou `so-bruto` fora de `datasets` deixa de ser erro ("página sem dataset correspondente"): o conversor declara só o que grava no lake, e nenhum dos dois estados vai ao lake. Um dataset declarado cuja página é `so-bruto`, ou uma página `so-bruto` com `.schema.json`, vira aviso (erro com `strict=True`). As demais páginas sem dataset continuam erro.
 
 ### Corrigido
 
