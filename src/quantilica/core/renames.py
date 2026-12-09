@@ -55,6 +55,7 @@ __all__ = [
     "VERSIONS_DIR",
     "Regra",
     "Renomeacao",
+    "has_rename",
     "in_versions_dir",
     "load_rule",
     "resolve",
@@ -166,6 +167,27 @@ def _iso_utc(when: dt.datetime) -> str:
     if when.tzinfo is None:
         when = when.replace(tzinfo=dt.UTC)
     return when.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def has_rename(
+    manifest: dict[str, Any], *, old_path: str, new_path: str, operation_id: str
+) -> bool:
+    """Diz se o histórico do manifesto já traz esta renomeação desta operação.
+
+    Serve à retomada: reaplicar a mesma operação a um manifesto já reescrito não
+    acrescenta uma segunda entrada em ``metadata.renomeacoes``.
+    """
+    meta = manifest.get("metadata")
+    history = meta.get(HISTORY_KEY) if isinstance(meta, dict) else None
+    if not isinstance(history, list):
+        return False
+    return any(
+        isinstance(h, dict)
+        and h.get("de") == old_path
+        and h.get("para") == new_path
+        and h.get("operacao") == str(operation_id)
+        for h in history
+    )
 
 
 def rewrite_manifest(

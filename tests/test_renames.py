@@ -16,6 +16,7 @@ from quantilica.core.manifests import manifest_sidecar_path, trusted_sha256
 from quantilica.core.renames import (
     ENTRY_POINT_GROUP,
     Renomeacao,
+    has_rename,
     in_versions_dir,
     load_rule,
     resolve,
@@ -255,3 +256,20 @@ def test_load_rule_ambiguous_or_not_callable(monkeypatch: pytest.MonkeyPatch) ->
 def test_load_rule_real_entry_points_is_safe() -> None:
     assert load_rule("fetcher-que-nao-existe-xyz") is None
     assert metadata.entry_points(group=ENTRY_POINT_GROUP) is not None
+
+
+def test_has_rename_detecta_a_operacao_ja_aplicada() -> None:
+    kw = dict(old_path=OLD, new_path=NEW, operation_id="op-9")
+    assert not has_rename(manifest(), **kw)
+    assert not has_rename({"metadata": {"renomeacoes": "x"}}, **kw)
+    out = rewrite_manifest(
+        manifest(),
+        old_path=OLD,
+        new_path=NEW,
+        new_dataset_id="d",
+        operation_id="op-9",
+        when=WHEN,
+    )
+    assert has_rename(out, **kw)
+    assert not has_rename(out, **{**kw, "operation_id": "outra"})
+    assert not has_rename(out, **{**kw, "old_path": NEW})
