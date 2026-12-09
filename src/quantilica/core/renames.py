@@ -190,6 +190,14 @@ def has_rename(
     )
 
 
+def _ends_at_segment(path: str, suffix: str) -> bool:
+    """``path`` acaba em ``suffix`` numa fronteira de segmento (``/`` ou início)."""
+    if not path.endswith(suffix):
+        return False
+    rest = path[: len(path) - len(suffix)]
+    return rest == "" or rest.endswith("/")
+
+
 def rewrite_manifest(
     manifest: dict[str, Any],
     *,
@@ -198,34 +206,60 @@ def rewrite_manifest(
     new_dataset_id: str,
     operation_id: str,
     when: dt.datetime,
+    warnings: list[str] | None = None,
 ) -> dict[str, Any]:
     """Devolve uma cópia do manifesto com a renomeação aplicada (função pura).
 
     Mesma semântica do ledger (``POST /api/v2/admin/ingest/renames``):
 
-    - se ``path`` termina em ``old_path``, esse sufixo vira ``new_path`` (o
-      prefixo absoluto da máquina, quando há, fica); caso contrário ``path`` não
-      muda;
+    - se ``path`` termina em ``old_path`` **numa fronteira de segmento** (o que
+      antecede o sufixo é vazio ou termina em ``/``), esse sufixo vira
+      ``new_path`` (o prefixo absoluto da máquina, quando há, fica); caso
+      contrário ``path`` não muda;
     - ``dataset_id`` passa a ``new_dataset_id``;
     - ``metadata.renomeacoes`` (lista, criada se não existe) ganha
       ``{"de", "para", "em", "operacao"}``.
 
+    ``metadata`` que não é objeto, ou ``metadata.renomeacoes`` que não é lista,
+    **não é sobrescrito**: o histórico deixa de ser acrescentado (nada do que o
+    manifesto já trazia se perde) e um aviso é anexado a ``warnings``. ``path`` e
+    ``dataset_id`` ainda são reescritos nesse caso.
+
     ``sha256``, ``size_bytes``, validadores e demais campos não mudam. O
     manifesto de entrada não é alterado.
+
+    Args:
+        warnings: Lista opcional que recebe, em português, os avisos da
+            reescrita (a API devolve o manifesto; os avisos saem por aqui, como
+            no ``warnings`` do portal). ``None`` ignora os avisos.
     """
     out = copy.deepcopy(manifest)
     path = out.get("path")
-    if isinstance(path, str) and path.endswith(old_path):
+    if isinstance(path, str) and _ends_at_segment(path, old_path):
         out["path"] = path[: len(path) - len(old_path)] + new_path
     out["dataset_id"] = new_dataset_id
     meta = out.get("metadata")
-    if not isinstance(meta, dict):
+    if meta is None:
         meta = {}
         out["metadata"] = meta
+    if not isinstance(meta, dict):
+        if warnings is not None:
+            warnings.append(
+                "manifesto com metadata que não é um objeto: renomeação não "
+                "registrada nele"
+            )
+        return out
     history = meta.get(HISTORY_KEY)
-    if not isinstance(history, list):
+    if history is None:
         history = []
         meta[HISTORY_KEY] = history
+    if not isinstance(history, list):
+        if warnings is not None:
+            warnings.append(
+                "manifesto com metadata.renomeacoes que não é uma lista: renomeação "
+                "não registrada nele"
+            )
+        return out
     history.append(
         {
             "de": old_path,
@@ -246,6 +280,7 @@ def rewrite_sidecar(
     operation_id: str,
     when: dt.datetime,
     data: Path | str | None = None,
+    warnings: list[str] | None = None,
 ) -> dict[str, Any]:
     """Reescreve o ``<arquivo>.manifest.json`` no lugar, de forma atômica.
 
@@ -274,6 +309,7 @@ def rewrite_sidecar(
         new_dataset_id=new_dataset_id,
         operation_id=operation_id,
         when=when,
+        warnings=warnings,
     )
     write_text_atomic(
         target,

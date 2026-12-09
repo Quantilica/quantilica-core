@@ -20,6 +20,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ### Corrigido
 
+- `quantilica.core.renames.rewrite_manifest`: alinhado ao portal. O sufixo de `path` só troca numa fronteira de segmento (`/x/xb3/a/f.csv` não casa com `b3/a/f.csv`). `metadata` que não é objeto, ou `metadata.renomeacoes` que não é lista, deixam de ser sobrescritos: o histórico não é acrescentado e o aviso sai pelo novo parâmetro opcional `warnings: list[str] | None` (também em `rewrite_sidecar`).
 - `FtpClient.download_with_manifest`: uma data que existe nunca sai com a procedência `coleta`. Com `remote_modified` (listagem do chamador) e `modified_source="coleta"`, vale `list`; com `source_modified` e `modified_source="coleta"`, a data é gravada sem rótulo (o cliente não tem como adivinhar a origem).
 - `enrich_sidecar_source_meta`: a procedência `coleta` ("não há data") passa a ceder quando o enriquecimento preenche um `last_modified` que estava ausente; o rótulo que chega substitui `coleta`, em vez de a data entrar e o rótulo continuar `coleta`. Um `coleta` sem data chegando, e um rótulo `coleta` que chega, não mudam nada.
 

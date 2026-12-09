@@ -158,6 +158,80 @@ def test_rewrite_manifest_appends_history_and_leaves_foreign_path() -> None:
     assert out["path"] == "/mnt/z/data/b3/outro/arq.csv"
 
 
+def test_rewrite_manifest_so_troca_o_sufixo_numa_fronteira_de_segmento() -> None:
+    """``xb3/a/f.csv`` termina em ``b3/a/f.csv`` por texto, mas não por segmento."""
+    old, new = "b3/a/2026/f.csv", "b3/b/2026/f.csv"
+    kw = dict(
+        old_path=old, new_path=new, new_dataset_id="b", operation_id="1", when=WHEN
+    )
+    colado = rewrite_manifest({"path": "/x/xb3/a/2026/f.csv"}, **kw)
+    assert colado["path"] == "/x/xb3/a/2026/f.csv"
+    certo = rewrite_manifest({"path": "/x/b3/a/2026/f.csv"}, **kw)
+    assert certo["path"] == "/x/b3/b/2026/f.csv"
+    # caminho relativo igual ao antigo: o prefixo vazio também é fronteira
+    assert rewrite_manifest({"path": old}, **kw)["path"] == new
+
+
+def test_rewrite_manifest_metadata_que_nao_e_objeto_nao_e_sobrescrito() -> None:
+    avisos: list[str] = []
+    m = {"path": "/x/b3/a/2026/f.csv", "dataset_id": "a", "metadata": "nota antiga"}
+    out = rewrite_manifest(
+        m,
+        old_path="b3/a/2026/f.csv",
+        new_path="b3/b/2026/f.csv",
+        new_dataset_id="b",
+        operation_id="op",
+        when=WHEN,
+        warnings=avisos,
+    )
+    assert out["metadata"] == "nota antiga"
+    assert out["dataset_id"] == "b" and out["path"] == "/x/b3/b/2026/f.csv"
+    assert len(avisos) == 1 and "metadata" in avisos[0]
+    assert m["metadata"] == "nota antiga"
+
+
+def test_rewrite_manifest_renomeacoes_que_nao_e_lista_nao_e_sobrescrito() -> None:
+    avisos: list[str] = []
+    m = {"path": "/x/b3/a/2026/f.csv", "metadata": {"renomeacoes": {"de": "x"}}}
+    out = rewrite_manifest(
+        m,
+        old_path="b3/a/2026/f.csv",
+        new_path="b3/b/2026/f.csv",
+        new_dataset_id="b",
+        operation_id="op",
+        when=WHEN,
+        warnings=avisos,
+    )
+    assert out["metadata"]["renomeacoes"] == {"de": "x"}
+    assert len(avisos) == 1 and "renomeacoes" in avisos[0]
+    # sem a lista de avisos, o comportamento é o mesmo (sem erro)
+    again = rewrite_manifest(
+        m,
+        old_path="b3/a/2026/f.csv",
+        new_path="b3/b/2026/f.csv",
+        new_dataset_id="b",
+        operation_id="op",
+        when=WHEN,
+    )
+    assert again == out
+
+
+def test_rewrite_sidecar_devolve_os_avisos(tmp_path: Path) -> None:
+    sidecar = tmp_path / "f.csv.manifest.json"
+    sidecar.write_text(json.dumps({"metadata": "nota"}), "utf-8")
+    avisos: list[str] = []
+    rewrite_sidecar(
+        sidecar,
+        old_path=OLD,
+        new_path=NEW,
+        new_dataset_id="d",
+        operation_id="1",
+        when=WHEN,
+        warnings=avisos,
+    )
+    assert avisos and json.loads(sidecar.read_text("utf-8"))["metadata"] == "nota"
+
+
 def test_rewrite_manifest_without_metadata_or_path_and_naive_when() -> None:
     out = rewrite_manifest(
         {"sha256": "b" * 64, "metadata": None},
