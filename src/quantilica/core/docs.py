@@ -53,9 +53,22 @@ tratar as duas chaves como opcionais; a verificação (``check_fetcher_docs``)
 não as usa. As colunas físicas ``uf`` e ``_origem`` constam no esquema (e levam
 período), ao contrário do documento de :mod:`quantilica.core.lake_profile`.
 
+Estados de ``lake.estado`` (:data:`LAKE_ESTADOS`):
+
+- ``convertido``: está no lake; exige esquema, partições e dicionário;
+- ``parcial``: está no lake, mas falta converter parte do bruto; exige o mesmo
+  que ``convertido`` e o campo ``lake.falta`` (o que falta);
+- ``so-bruto``: é coletado e não vai ao lake; sem esquema;
+- ``catalogado``: conhecido e não coletado; a página pode existir sem o id estar
+  em ``datasets``, não tem esquema e o conversor não o declara.
+
+O cabeçalho aceita ``dataset.colecao`` (opcional): o id da coleção de que o
+dataset é uma tabela (ver :mod:`quantilica.core.identifiers`).
+
 Regras de verificação (seção 6 da norma), todas erros, exceto onde indicado:
 
-- página sem dataset e dataset sem página; ``docs/README.md`` ausente;
+- página sem dataset (salvo página ``catalogado``) e dataset sem página;
+  ``docs/README.md`` ausente;
 - cabeçalho fora do esquema; ``id`` e ``fonte`` diferentes do nome do arquivo
   e do ``source_id``;
 - as nove seções ausentes ou fora de ordem; marcador ``<!-- gerado:ficha -->``
@@ -72,6 +85,18 @@ Regras de verificação (seção 6 da norma), todas erros, exceto onde indicado:
   coluna numérica que não é chave nem partição e ``unidades_de_medida`` não a
   menciona (ou está vazio); e ``lake.colunas`` do cabeçalho diferente do número
   de colunas do esquema.
+
+Regras novas (gramática do identificador): **avisos** por padrão e **erros**
+com ``strict=True`` em :func:`check_fetcher_docs` e :func:`assert_fetcher_docs`:
+
+- id de cada página e de cada dataset declarado fora da gramática
+  (:func:`quantilica.core.identifiers.check_dataset_id`, com ``colecao`` do
+  cabeçalho quando houver);
+- ``parcial`` sem ``lake.falta``; para ``parcial`` as verificações de esquema,
+  partições, dicionário e unidades são as de ``convertido``, mas valem como
+  avisos (erros com ``strict``), porque o estado não tinha definição antes;
+- ``catalogado`` com ``<id>.schema.json``, ou declarado pelo conversor;
+- ``<id>.schema.json`` sem página correspondente.
 """
 
 from __future__ import annotations
@@ -84,6 +109,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+from quantilica.core.identifiers import check_dataset_id
 from quantilica.core.lake_profile import (
     import_pyarrow_parquet,
     lake_parquet_files,
@@ -108,7 +134,7 @@ __all__ = [
 ]
 
 FICHA_MARKER = "<!-- gerado:ficha -->"
-LAKE_ESTADOS = ("convertido", "parcial", "so-bruto")
+LAKE_ESTADOS = ("convertido", "parcial", "so-bruto", "catalogado")
 REQUIRED_SECTIONS = (
     "Resumo",
     "Ficha técnica",
@@ -178,10 +204,20 @@ class DatasetDocHeader:
     revisado_em: str
     versao_fetcher: str
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
+    colecao: str | None = None
+    lake_falta: str | None = None
 
     @property
     def convertido(self) -> bool:
         return self.lake_estado == "convertido"
+
+    @property
+    def parcial(self) -> bool:
+        return self.lake_estado == "parcial"
+
+    @property
+    def catalogado(self) -> bool:
+        return self.lake_estado == "catalogado"
 
 
 # --- cabeçalho -----------------------------------------------------------------
@@ -270,6 +306,7 @@ def _validate(data: Any) -> tuple[DatasetDocHeader | None, list[str]]:
     unidade = need_text("unidade", nullable=True)
     formato = need_text("formato_bruto", nullable=True)
     versao = need_text("versao_fetcher", nullable=False)
+    colecao = need_text("colecao", nullable=True)
 
     # cobertura
     inicio = fim = None
@@ -307,6 +344,7 @@ def _validate(data: Any) -> tuple[DatasetDocHeader | None, list[str]]:
     particoes: list[str] = []
     chave: list[str] = []
     colunas: int | None = None
+    falta: str | None = None
     lake = d.get("lake")
     if "lake" in d:
         if not isinstance(lake, dict):
@@ -316,6 +354,12 @@ def _validate(data: Any) -> tuple[DatasetDocHeader | None, list[str]]:
                 if key not in lake:
                     problems.append(f"lake.{key}: ausente")
             estado = str(lake.get("estado") or "")
+            if lake.get("falta") is not None:
+                value = lake["falta"]
+                if isinstance(value, (dict, list)) or not str(value).strip():
+                    problems.append("lake.falta: deve ser um texto não vazio")
+                else:
+                    falta = str(value).strip()
             if "estado" in lake and estado not in LAKE_ESTADOS:
                 problems.append(
                     f"lake.estado: {estado!r} fora de {', '.join(LAKE_ESTADOS)}"
@@ -433,6 +477,8 @@ def _validate(data: Any) -> tuple[DatasetDocHeader | None, list[str]]:
         revisado_em=revisado,
         versao_fetcher=versao,
         raw=d,
+        colecao=colecao,
+        lake_falta=falta,
     )
     return header, problems
 
@@ -775,13 +821,18 @@ def _match_trimmed_names(
 
 
 def check_fetcher_docs(
-    docs_dir: Path | str, datasets: Iterable[str], source_id: str
+    docs_dir: Path | str,
+    datasets: Iterable[str],
+    source_id: str,
+    *,
+    strict: bool = False,
 ) -> list[DocProblem]:
     """Verifica a pasta ``docs/`` de um fetcher (seção 6 da norma).
 
     ``datasets`` são os ids que o conversor do lake declara. Devolve a lista de
     :class:`DocProblem` (vazia se tudo estiver certo); ``severity`` distingue
-    erros de avisos.
+    erros de avisos. As regras da gramática do identificador e dos estados
+    ``parcial`` e ``catalogado`` são avisos, e viram erros com ``strict=True``.
     """
     docs_dir = Path(docs_dir)
     problems: list[DocProblem] = []
@@ -791,6 +842,16 @@ def check_fetcher_docs(
 
     def warn(path: str, msg: str) -> None:
         problems.append(DocProblem(path, msg, "warning"))
+
+    def new(path: str, msg: str) -> None:
+        """Regra nova: aviso por padrão, erro com ``strict``."""
+        (err if strict else warn)(path, msg)
+
+    def id_check(path: str, dataset_id: str, collection: str | None) -> None:
+        for p in check_dataset_id(
+            dataset_id, source_id=source_id, collection=collection, strict=strict
+        ):
+            new(path, f"identificador ({p.rule}): {p.subject}: {p.message}")
 
     if not (docs_dir / "README.md").is_file():
         err("docs/README.md", "página da fonte ausente")
@@ -803,25 +864,46 @@ def check_fetcher_docs(
     for dataset in declared:
         if dataset not in pages:
             err(f"docs/datasets/{dataset}.md", "dataset declarado sem página")
-    for stem in sorted(set(pages) - set(declared)):
-        err(f"docs/datasets/{stem}.md", "página sem dataset correspondente")
+            id_check(f"docs/datasets/{dataset}.md", dataset, None)
 
-    for dataset in declared:
-        page = pages.get(dataset)
-        if page is None:
+    # Páginas lidas uma vez. Página fora da declaração só é aceita se for
+    # ``catalogado`` (conhecido e não coletado).
+    parsed: dict[str, tuple[DatasetDocHeader, list[str]]] = {}
+    to_check: list[str] = []
+    for stem in sorted(pages):
+        if stem in declared:
+            to_check.append(stem)
             continue
-        rel = f"docs/datasets/{page.name}"
         try:
-            header, titles = parse_dataset_page(page)
-        except DocFormatError as exc:
-            for message in exc.problems:
-                err(rel, message)
+            header_, titles_ = parse_dataset_page(pages[stem])
+        except DocFormatError:
+            err(f"docs/datasets/{stem}.md", "página sem dataset correspondente")
             continue
+        if header_.catalogado:
+            parsed[stem] = (header_, titles_)
+            to_check.append(stem)
+        else:
+            err(f"docs/datasets/{stem}.md", "página sem dataset correspondente")
+
+    for dataset in to_check:
+        page = pages[dataset]
+        rel = f"docs/datasets/{page.name}"
+        if dataset in parsed:
+            header, titles = parsed[dataset]
+        else:
+            try:
+                header, titles = parse_dataset_page(page)
+            except DocFormatError as exc:
+                for message in exc.problems:
+                    err(rel, message)
+                id_check(rel, dataset, None)
+                continue
 
         if header.id != dataset:
             err(rel, f"id {header.id!r} diferente do nome do arquivo {dataset!r}")
         if header.fonte != source_id:
             err(rel, f"fonte {header.fonte!r} diferente da fonte {source_id!r}")
+        id_check(rel, dataset, header.colecao)
 
         missing = [s for s in REQUIRED_SECTIONS if s not in titles]
         if missing:
@@ -840,21 +922,40 @@ def check_fetcher_docs(
         if FICHA_MARKER not in text:
             err(rel, f"marcador {FICHA_MARKER} ausente")
 
-        if not header.convertido:
-            continue
-
         schema_path = datasets_dir / f"{dataset}.schema.json"
         rel_schema = f"docs/datasets/{schema_path.name}"
+
+        if header.catalogado:
+            if dataset in declared:
+                new(
+                    rel,
+                    "dataset catalogado declarado pelo conversor; "
+                    "catalogado é conhecido e não coletado",
+                )
+            if schema_path.is_file():
+                new(rel_schema, "dataset catalogado não pode ter esquema de referência")
+            continue
+
+        if header.parcial and not header.lake_falta:
+            new(rel, "estado parcial sem lake.falta (o que falta converter)")
+
+        if not (header.convertido or header.parcial):
+            continue
+
+        # ``parcial`` tem as mesmas verificações de ``convertido``, mas como
+        # regra nova: aviso por padrão, erro com ``strict``.
+        chk = err if header.convertido else new
+
         if not schema_path.is_file():
-            err(rel_schema, "dataset convertido sem esquema de referência")
+            chk(rel_schema, f"dataset {header.lake_estado} sem esquema de referência")
             continue
         schema, bad = _load_schema(schema_path)
         if schema is None:
-            err(rel_schema, bad or "esquema inválido")
+            chk(rel_schema, bad or "esquema inválido")
             continue
 
         if list(header.lake_particoes) != list(schema["particoes"]):
-            err(
+            chk(
                 rel,
                 f"partições do cabeçalho {header.lake_particoes} diferentes das do "
                 f"esquema {schema['particoes']}",
@@ -871,7 +972,7 @@ def check_fetcher_docs(
         documented = parse_variables_table(text)
         if documented is None:
             if "Variáveis" in titles:
-                err(
+                chk(
                     rel,
                     f"seção Variáveis sem tabela cuja primeira coluna é "
                     f"'{VARIABLES_FIRST_COLUMN}'",
@@ -891,9 +992,9 @@ def check_fetcher_docs(
             absent = [c for c in expected if c not in documented]
             extra = [c for c in documented if c not in schema_cols and c not in parts]
             if absent:
-                err(rel, "colunas do esquema fora do dicionário: " + ", ".join(absent))
+                chk(rel, "colunas do esquema fora do dicionário: " + ", ".join(absent))
             if extra:
-                err(
+                chk(
                     rel,
                     "variáveis do dicionário que não estão no esquema: "
                     + ", ".join(extra),
@@ -914,17 +1015,32 @@ def check_fetcher_docs(
                 "unidades_de_medida não cobre colunas numéricas: "
                 + ", ".join(unmeasured),
             )
+
+    if datasets_dir.is_dir():
+        for schema_file in sorted(datasets_dir.glob("*.schema.json")):
+            stem = schema_file.name.removesuffix(".schema.json")
+            if stem not in pages:
+                new(
+                    f"docs/datasets/{schema_file.name}",
+                    "esquema de referência sem página correspondente",
+                )
     return problems
 
 
 def assert_fetcher_docs(
-    docs_dir: Path | str, datasets: Iterable[str], source_id: str
+    docs_dir: Path | str,
+    datasets: Iterable[str],
+    source_id: str,
+    *,
+    strict: bool = False,
 ) -> None:
     """Para o pytest de cada fetcher: levanta ``AssertionError`` se houver erros.
 
-    Avisos não derrubam o teste. A mensagem lista cada erro em uma linha.
+    Avisos não derrubam o teste; com ``strict=True`` as regras novas (gramática
+    do identificador e estados ``parcial``/``catalogado``) viram erros. A
+    mensagem lista cada erro em uma linha.
     """
-    problems = check_fetcher_docs(docs_dir, datasets, source_id)
+    problems = check_fetcher_docs(docs_dir, datasets, source_id, strict=strict)
     errors = [p for p in problems if p.severity == "error"]
     if errors:
         raise AssertionError(
