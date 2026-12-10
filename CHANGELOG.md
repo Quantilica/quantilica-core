@@ -7,6 +7,10 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Corrigido
+
+- A docstring de `format_partition_token` não atribui mais o token `AAAA-T1` à ISO 8601: o trimestre é convenção do projeto (a ISO 8601-2 usa `AAAA-33`..`AAAA-36`; a RFC 3339 não define trimestre). O comportamento não muda.
+
 ## [0.31.0] - 2026-12-09
 
 ### Adicionado

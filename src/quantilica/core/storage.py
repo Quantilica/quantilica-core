@@ -89,7 +89,8 @@ def slugify(value: str) -> str:
 def format_partition_token(entry: Mapping[str, Any]) -> str | None:
     """Return the canonical partition token string for an entry, or None.
 
-    Grammar (ISO 8601):
+    Grammar (convenção do projeto: ano-mês ``AAAA-MM``; trimestre
+    ``AAAA-T1``..``AAAA-T4``; semestre ``AAAA-S1``/``AAAA-S2``, sem zero à esquerda):
     - Explicit partition: ``str(entry["partition"])``
     - year + semester: ``f"{int(year)}-S{int(semester)}"``
     - year + quarter: ``f"{int(year)}-T{int(quarter)}"``
