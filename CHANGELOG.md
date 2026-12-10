@@ -7,6 +7,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-09
+
 ### Adicionado
 
 - `quantilica.core.renames`: protocolo de renomeação do bruto. `ENTRY_POINT_GROUP` (`quantilica.renomeacoes`), `Renomeacao(caminho, dataset_id=None)` e `load_rule(fetcher_id)` (regra instalada pelos pontos de entrada; `None` se não há); `resolve(regra, caminho)` normaliza com `ledger.normalize_path`, devolve `None` para caminho igual, recusa `_versoes/` e mudança de fonte e preenche o `dataset_id` com o segundo segmento; `rewrite_manifest` (pura: sufixo de `path`, `dataset_id` e `metadata.renomeacoes`, mesma semântica do ledger) e `has_rename` (a operação já está no histórico: a retomada não duplica a entrada) e `rewrite_sidecar` (grava o `<arquivo>.manifest.json` de forma atômica, depois do dado, mantendo o sidecar mais novo que ele).
