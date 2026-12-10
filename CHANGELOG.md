@@ -7,6 +7,10 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Adicionado
+
+- `lake.SKIP_REASONS` e `lake.Planned` ganham o motivo `vazio`: arquivo bruto sem nenhuma linha de dados (só preâmbulo e cabeçalho, ou só uma linha avisando que não há dados), que não gera Parquet porque não há o que converter. Os motivos aceitos passam a ser `gemeo`, `nao_tabular`, `superado` e `vazio`.
+
 ### Corrigido
 
 - A docstring de `format_partition_token` não atribui mais o token `AAAA-T1` à ISO 8601: o trimestre é convenção do projeto (a ISO 8601-2 usa `AAAA-33`..`AAAA-36`; a RFC 3339 não define trimestre). O comportamento não muda.
