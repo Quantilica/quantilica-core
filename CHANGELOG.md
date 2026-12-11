@@ -7,6 +7,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-11
+
 ### Adicionado
 
 - `lake.SKIP_REASONS` e `lake.Planned` ganham o motivo `vazio`: arquivo bruto sem nenhuma linha de dados (só preâmbulo e cabeçalho, ou só uma linha avisando que não há dados), que não gera Parquet porque não há o que converter. Os motivos aceitos passam a ser `gemeo`, `nao_tabular`, `superado` e `vazio`.
