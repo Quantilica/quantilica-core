@@ -256,6 +256,65 @@ class BaseDataRepository:
         return self.dataset_path(dataset_id, filename)
 
 
+class ConventionalDataRepository(BaseDataRepository):
+    """Repositório que grava o bruto pela convenção de nomes do projeto.
+
+    Cada dataset ocupa uma pasta com o nome do ``group`` da entrada (o
+    ``dataset_id``) e o arquivo segue::
+
+        <pasta>_<token de partição>[_<slug>]@<carimbo>.<ext>
+
+    O prefixo do arquivo é sempre o nome da pasta onde ele está, o token vem de
+    :func:`format_partition_token` (``2026``, ``2026-S1``, ``2026-T3``,
+    ``2026-03``, ``2026-03-15``, geografia em minúsculas ao final) e, sem
+    partição, o token é omitido. Não há subpasta por ano.
+
+    O id da entrada (:func:`quantilica.core.identifiers.entry_id`) é esse nome sem
+    o carimbo e sem a extensão, o que permite ligar o arquivo gravado à entrada
+    do catálogo que o originou.
+
+    Subclasses de :class:`BaseDataRepository` que já sobrescrevem
+    ``path_for_entry`` não são afetadas: a classe é adicional.
+    """
+
+    def path_for_entry(
+        self,
+        entry: Mapping[str, Any],
+        *,
+        last_modified: date | datetime | None = None,
+    ) -> Path:
+        """Calcula o caminho local de uma entrada pela convenção.
+
+        Args:
+            entry: Entrada com ``group`` (o ``dataset_id``, obrigatório) e,
+                opcionalmente, os campos de partição (``year``, ``month``,
+                ``quarter``, ``uf``, ``partition``…), ``slug`` e ``ext``
+                (padrão ``csv``).
+            last_modified: Data (ou data e hora) a gravar no carimbo, ou
+                ``None`` para o nome sem carimbo.
+
+        Returns:
+            Path: ``<raiz>/<group>/<group>_<token>[_<slug>]@<carimbo>.<ext>``.
+
+        Raises:
+            StorageError: Se a entrada não traz ``group``.
+        """
+        folder = str(entry.get("group") or "").strip()
+        if not folder:
+            raise StorageError(
+                "Entrada sem 'group': a pasta do dataset vem do campo 'group'."
+            )
+        ext = str(entry.get("ext") or "csv").lstrip(".")
+        filename = build_stamped_filename(
+            folder,
+            format_partition_token(entry),
+            entry.get("slug"),
+            ext=ext,
+            timestamp=last_modified,
+        )
+        return self.dataset_path(folder, filename)
+
+
 class StampedDataRepository(BaseDataRepository):
     """BaseDataRepository with slug@timestamp filename conventions.
 

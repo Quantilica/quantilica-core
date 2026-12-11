@@ -68,6 +68,7 @@ from .regeneration import (
 )
 from .storage import (
     BaseDataRepository,
+    ConventionalDataRepository,
     ExpectedFormat,
     expected_format_for_path,
     format_partition_token,
@@ -92,6 +93,7 @@ except PackageNotFoundError:
 __all__ = [
     "AsyncHttpClient",
     "BaseDataRepository",
+    "ConventionalDataRepository",
     "CANONICAL_PARTITION_TYPES",
     "CkanClient",
     "CircuitOpenError",

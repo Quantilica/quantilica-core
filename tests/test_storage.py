@@ -245,3 +245,125 @@ def test_base_data_repository_path_for_entry(tmp_path):
     dt_val = datetime(2024, 5, 1, 14, 30, 0)
     p_dt = repo.path_for_entry(entry_dt, last_modified=dt_val, precision="datetime")
     assert p_dt == tmp_path / "td" / "taxas@20240501T143000.csv"
+
+
+# --- ConventionalDataRepository ---
+
+
+def test_conventional_path_prefixo_igual_a_pasta(tmp_path):
+    from quantilica.core.storage import ConventionalDataRepository
+
+    repo = ConventionalDataRepository(tmp_path)
+    path = repo.path_for_entry(
+        {"group": "exp", "year": 2024}, last_modified=date(2025, 1, 15)
+    )
+
+    assert path == tmp_path / "exp" / "exp_2024@20250115.csv"
+    assert path.name.startswith(f"{path.parent.name}_")
+
+
+def test_conventional_path_trimestre_sem_zero(tmp_path):
+    from quantilica.core.storage import ConventionalDataRepository
+
+    repo = ConventionalDataRepository(tmp_path)
+    path = repo.path_for_entry({"group": "ifdata", "year": 2024, "quarter": 3})
+
+    assert path.name == "ifdata_2024-T3.csv"
+    assert "T03" not in path.name
+
+
+def test_conventional_path_slug_ext_e_carimbo(tmp_path):
+    from quantilica.core.storage import ConventionalDataRepository
+
+    repo = ConventionalDataRepository(tmp_path)
+    path = repo.path_for_entry(
+        {
+            "group": "movimentacao",
+            "year": 2025,
+            "month": 1,
+            "slug": "anexo-a",
+            "ext": ".csv.gz",
+        },
+        last_modified=date(2025, 4, 1),
+    )
+
+    assert (
+        path
+        == tmp_path / "movimentacao" / "movimentacao_2025-01_anexo-a@20250401.csv.gz"
+    )
+
+
+def test_conventional_path_geografia_ao_final(tmp_path):
+    from quantilica.core.storage import ConventionalDataRepository
+
+    repo = ConventionalDataRepository(tmp_path)
+    path = repo.path_for_entry({"group": "sih", "year": 2024, "month": 3, "uf": "SP"})
+
+    assert path.name == "sih_2024-03-sp.csv"
+
+
+def test_conventional_path_sem_particao_omite_token(tmp_path):
+    from quantilica.core.storage import ConventionalDataRepository
+
+    repo = ConventionalDataRepository(tmp_path)
+
+    assert (
+        repo.path_for_entry({"group": "taxas"}, last_modified=date(2026, 10, 21)).name
+        == "taxas@20261021.csv"
+    )
+    assert (
+        repo.path_for_entry({"group": "taxas", "slug": "diaria"}).name
+        == "taxas_diaria.csv"
+    )
+
+
+def test_conventional_path_sem_subpasta_por_ano(tmp_path):
+    from quantilica.core.storage import ConventionalDataRepository
+
+    repo = ConventionalDataRepository(tmp_path)
+    path = repo.path_for_entry({"group": "exp", "year": 2024})
+
+    assert path.parent == tmp_path / "exp"
+
+
+def test_conventional_path_sem_group_levanta(tmp_path):
+    from quantilica.core.storage import ConventionalDataRepository
+
+    repo = ConventionalDataRepository(tmp_path)
+
+    with pytest.raises(StorageError):
+        repo.path_for_entry({"year": 2024})
+
+
+def test_conventional_path_liga_com_entry_id(tmp_path):
+    from quantilica.core.identifiers import entry_id
+    from quantilica.core.lake import file_key
+    from quantilica.core.storage import (
+        ConventionalDataRepository,
+        format_partition_token,
+    )
+
+    repo = ConventionalDataRepository(tmp_path)
+    entry = {
+        "group": "movimentacao",
+        "year": 2025,
+        "quarter": 1,
+        "slug": "anexo-a",
+        "ext": "csv.gz",
+    }
+    path = repo.path_for_entry(entry, last_modified=date(2025, 4, 1))
+
+    esperado = entry_id("movimentacao", format_partition_token(entry), "anexo-a")
+    assert esperado == "movimentacao_2025-T1_anexo-a"
+    assert file_key(path) == esperado
+
+
+def test_base_repository_nao_muda(tmp_path):
+    from quantilica.core.storage import BaseDataRepository
+
+    repo = BaseDataRepository(tmp_path)
+    path = repo.path_for_entry(
+        {"group": "exp", "id": "exp-ncm", "year": 2024, "ext": "csv"}
+    )
+
+    assert path == tmp_path / "exp" / "exp-ncm_2024.csv"
