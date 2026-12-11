@@ -7,6 +7,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-11
+
 ### Adicionado
 
 - `quantilica.core.storage.ConventionalDataRepository` (também exportada em `quantilica.core`): repositório do bruto que implementa a convenção de nomes. `path_for_entry` usa o `group` da entrada como pasta e como prefixo do arquivo, `<pasta>_<token de partição>[_<slug>]@<carimbo>.<ext>`, com o token de `format_partition_token` (`2026-T3`, `2026-03`, `2026-03-15`, geografia em minúsculas ao final), sem subpasta por ano; o id da entrada (`identifiers.entry_id`) é o nome sem carimbo e sem extensão. Entrada sem `group` levanta `StorageError`. A classe é adicional: `BaseDataRepository` não muda.
