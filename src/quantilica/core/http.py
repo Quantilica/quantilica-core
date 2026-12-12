@@ -286,21 +286,44 @@ def _is_incomplete(
     return True
 
 
-def _resume_changed(
-    headers: Mapping[str, str], etag: str | None, last_modified: str | None
-) -> bool:
-    """Whether a resumed (206) response states validators other than the original's.
+_CONTENT_RANGE_RE = re.compile(r"^\s*bytes\s+(\d+)-(\d+)/(\d+|\*)\s*$", re.I)
 
-    A server that ignores ``If-Range`` (RFC 9110 requires evaluating it) would
-    otherwise serve the new file's tail to be glued to the old file's head.
+
+def _resume_mismatch(
+    headers: Mapping[str, str],
+    *,
+    offset: int,
+    etag: str | None,
+    last_modified: str | None,
+    total: int | None,
+) -> str | None:
+    """Why a resumed (206) response cannot be appended to the partial file, or ``None``.
+
+    Checked: the ``Content-Range`` must be present, well formed and start at
+    ``offset`` (the bytes already on disk), and its total, when it states one,
+    must be the one of the response that began the file (``total``, when
+    known); the ``ETag`` (else ``Last-Modified``) must be the original's when
+    both are stated. A server that ignores ``If-Range`` (RFC 9110 requires
+    evaluating it) would otherwise serve the new file's tail to be glued to the
+    old file's head, and one that ignores the offset would duplicate bytes.
     """
+    match = _CONTENT_RANGE_RE.match(headers.get("Content-Range") or "")
+    if match is None:
+        return "the 206 response has no valid Content-Range"
+    if int(match.group(1)) != offset:
+        return f"the 206 starts at byte {match.group(1)}, expected {offset}"
+    stated_total = match.group(3)
+    if total is not None and stated_total != "*" and int(stated_total) != total:
+        return f"the 206 states a total of {stated_total}, expected {total}"
     new_etag = headers.get("ETag")
     if etag and new_etag:
-        return new_etag.strip() != etag.strip()
+        if new_etag.strip() != etag.strip():
+            return "the ETag changed"
+        return None
     new_lm = headers.get("Last-Modified")
-    if last_modified and new_lm:
-        return new_lm.strip() != last_modified.strip()
-    return False
+    if last_modified and new_lm and new_lm.strip() != last_modified.strip():
+        return "the Last-Modified changed"
+    return None
 
 
 def _if_range_validator(headers: Mapping[str, str]) -> str | None:
@@ -1385,6 +1408,7 @@ class HttpClient:
             partial_etag: str | None = None
             partial_lm: str | None = None
             partial_validator: str | None = None
+            partial_total: int | None = None
             try:
                 while True:
                     start_downloaded = downloaded
@@ -1408,20 +1432,22 @@ class HttpClient:
                                 downloaded = 0
                                 restarted = True
                                 digest = hashlib.sha256()
-                            if (
-                                downloaded
-                                and response.status_code == 206
-                                and _resume_changed(
-                                    response.headers, partial_etag, partial_lm
+                            resumed = downloaded > 0
+                            if resumed and response.status_code == 206:
+                                bad_resume = _resume_mismatch(
+                                    response.headers,
+                                    offset=downloaded,
+                                    etag=partial_etag,
+                                    last_modified=partial_lm,
+                                    total=partial_total,
                                 )
-                            ):
-                                changed = IncompleteDownloadError(
-                                    f"The source of {target.name} changed while "
-                                    "it was being resumed; discarding the partial "
-                                    "file"
-                                )
-                                changed.source = "changed"
-                                raise changed
+                                if bad_resume is not None:
+                                    changed = IncompleteDownloadError(
+                                        f"Cannot resume {target.name}: "
+                                        f"{bad_resume}; discarding the partial file"
+                                    )
+                                    changed.source = "changed"
+                                    raise changed
                             expected_len = int(
                                 response.headers.get("Content-Length", 0) or 0
                             )
@@ -1447,10 +1473,14 @@ class HttpClient:
                                     f"(required: {req_mb:.1f} MB)"
                                 )
 
-                            outcome["etag"] = response.headers.get("ETag")
+                            # A 206 that does not repeat the validators leaves the
+                            # ones of the response that began the file.
+                            outcome["etag"] = response.headers.get("ETag") or (
+                                partial_etag if resumed else None
+                            )
                             outcome["last_modified"] = response.headers.get(
                                 "Last-Modified"
-                            )
+                            ) or (partial_lm if resumed else None)
                             outcome["final_url"] = str(response.url)
                             outcome["content_type"] = response.headers.get(
                                 "Content-Type"
@@ -1474,6 +1504,18 @@ class HttpClient:
                             if mode == "wb":
                                 partial_etag = response.headers.get("ETag")
                                 partial_lm = response.headers.get("Last-Modified")
+                                # The size the file is known to have: its
+                                # Content-Length or, failing that, the one its
+                                # own sized ETag states.
+                                partial_total = (
+                                    expected_len
+                                    if expected_len > 0
+                                    else (
+                                        implied[0]
+                                        if implied is not None and implied[1] == "etag"
+                                        else None
+                                    )
+                                )
                                 partial_validator = _if_range_validator(
                                     response.headers
                                 )
@@ -2541,6 +2583,7 @@ class AsyncHttpClient:
             partial_etag: str | None = None
             partial_lm: str | None = None
             partial_validator: str | None = None
+            partial_total: int | None = None
             try:
                 while True:
                     start_downloaded = downloaded
@@ -2563,30 +2606,36 @@ class AsyncHttpClient:
                                 downloaded = 0
                                 restarted = True
                                 digest = hashlib.sha256()
-                            if (
-                                downloaded
-                                and response.status_code == 206
-                                and _resume_changed(
-                                    response.headers, partial_etag, partial_lm
+                            resumed = downloaded > 0
+                            if resumed and response.status_code == 206:
+                                bad_resume = _resume_mismatch(
+                                    response.headers,
+                                    offset=downloaded,
+                                    etag=partial_etag,
+                                    last_modified=partial_lm,
+                                    total=partial_total,
                                 )
-                            ):
-                                changed = IncompleteDownloadError(
-                                    f"The source of {target.name} changed while "
-                                    "it was being resumed; discarding the partial "
-                                    "file"
-                                )
-                                changed.source = "changed"
-                                raise changed
+                                if bad_resume is not None:
+                                    changed = IncompleteDownloadError(
+                                        f"Cannot resume {target.name}: "
+                                        f"{bad_resume}; discarding the partial file"
+                                    )
+                                    changed.source = "changed"
+                                    raise changed
                             expected_len = int(
                                 response.headers.get("Content-Length", 0) or 0
                             )
                             total = downloaded + expected_len
                             implied = _implied_total(response.headers, expected_size)
                             size_verified = expected_len > 0 or implied is not None
-                            outcome["etag"] = response.headers.get("ETag")
+                            # A 206 that does not repeat the validators leaves the
+                            # ones of the response that began the file.
+                            outcome["etag"] = response.headers.get("ETag") or (
+                                partial_etag if resumed else None
+                            )
                             outcome["last_modified"] = response.headers.get(
                                 "Last-Modified"
-                            )
+                            ) or (partial_lm if resumed else None)
                             outcome["final_url"] = str(response.url)
                             outcome["content_type"] = response.headers.get(
                                 "Content-Type"
@@ -2608,6 +2657,18 @@ class AsyncHttpClient:
                             if mode == "wb":
                                 partial_etag = response.headers.get("ETag")
                                 partial_lm = response.headers.get("Last-Modified")
+                                # The size the file is known to have: its
+                                # Content-Length or, failing that, the one its
+                                # own sized ETag states.
+                                partial_total = (
+                                    expected_len
+                                    if expected_len > 0
+                                    else (
+                                        implied[0]
+                                        if implied is not None and implied[1] == "etag"
+                                        else None
+                                    )
+                                )
                                 partial_validator = _if_range_validator(
                                     response.headers
                                 )

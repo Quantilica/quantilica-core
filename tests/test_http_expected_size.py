@@ -63,6 +63,9 @@ class Fonte:
     head_sem_etag: bool = False
     # Servidor que ignora If-Range (mas honra Range): contra a RFC, mas existe.
     ignora_if_range: bool = False
+    # Defeito da resposta 206: "inicio-errado", "total-diferente",
+    # "sem-content-range", "malformado" ou "sem-validadores" (omite ETag/LM).
+    defeito_206: str | None = None
     # Quantas respostas 206 são cortadas (abruptas) depois de ``cut_206`` bytes.
     cortar_206: int = 0
     cut_206: int = 20000
@@ -87,11 +90,16 @@ def _make_handler(fonte: Fonte) -> type[BaseHTTPRequestHandler]:
             *,
             length: int | None = None,
             head: bool = False,
+            sem_validadores: bool = False,
         ) -> None:
             self.send_response(status)
-            if fonte.etag and not (head and fonte.head_sem_etag):
+            if (
+                fonte.etag
+                and not (head and fonte.head_sem_etag)
+                and not sem_validadores
+            ):
                 self.send_header("ETag", fonte.etag)
-            if fonte.last_modified:
+            if fonte.last_modified and not sem_validadores:
                 self.send_header("Last-Modified", fonte.last_modified)
             if fonte.gzip:
                 self.send_header("Content-Encoding", "gzip")
@@ -140,11 +148,19 @@ def _make_handler(fonte: Fonte) -> type[BaseHTTPRequestHandler]:
                     self.end_headers()
                     return
                 extra = {}
-                if fonte.content_range:
-                    extra["Content-Range"] = (
-                        f"bytes {start}-{len(body) - 1}/{len(body)}"
-                    )
-                self._headers(206, extra)
+                defeito = fonte.defeito_206
+                if defeito is not None:
+                    fonte.defeito_206 = None  # só a 1a retomada é defeituosa
+                if fonte.content_range and defeito not in (
+                    "sem-content-range",
+                    "malformado",
+                ):
+                    ini = 0 if defeito == "inicio-errado" else start
+                    tot = len(body) + 7 if defeito == "total-diferente" else len(body)
+                    extra["Content-Range"] = f"bytes {ini}-{len(body) - 1}/{tot}"
+                if defeito == "malformado":
+                    extra["Content-Range"] = "bytes tudo"
+                self._headers(206, extra, sem_validadores=defeito == "sem-validadores")
                 if fonte.cortar_206 > 0:
                     fonte.cortar_206 -= 1
                     self._write(body[start:], cut=fonte.cut_206, abrupto=True)
@@ -275,6 +291,7 @@ def test_corte_com_etag_forte_retoma_por_range_com_if_range(
     fonte.cut = CUT
     fonte.cut_first_only = True
     fonte.honor_range = True
+    fonte.content_range = True
     path = _dl(url, tmp_path / "f.csv", is_async=is_async, expected_size=TOTAL)
     assert path.read_bytes() == FULL
     assert fonte.gets == [None, f"bytes={CUT}-"]
@@ -774,3 +791,68 @@ def test_etag_apache_hexadecimal_nao_vira_tamanho_no_download(servidor, tmp_path
     fonte, url = servidor
     fonte.etag = '"1655168-6117274930500"'
     assert _dl(url, tmp_path / "f.csv").read_bytes() == FULL
+
+
+# --------------------------------------------------------------------------- #
+# Validação do 206 da retomada (Content-Range) e validadores do manifesto
+# --------------------------------------------------------------------------- #
+
+
+def _retomada(fonte: Fonte) -> None:
+    fonte.etag = '"v1"'
+    fonte.cut = 30000
+    fonte.end = "abrupto"
+    fonte.cut_first_only = True
+    fonte.honor_range = True
+    fonte.content_range = True
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_retomada_feliz_com_content_range_continua_retomando(
+    servidor, tmp_path, is_async
+):
+    fonte, url = servidor
+    _retomada(fonte)
+    path = _dl(url, tmp_path / "f.csv", is_async=is_async, chunk_size=4096)
+    assert path.read_bytes() == FULL
+    assert fonte.gets == [None, "bytes=28672-"]
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize(
+    "defeito", ["inicio-errado", "total-diferente", "sem-content-range", "malformado"]
+)
+def test_206_invalido_descarta_o_parcial_e_recomeca(
+    servidor, tmp_path, is_async, defeito
+):
+    """206 que não continua o parcial (início errado, total outro, sem ou com
+    ``Content-Range`` malformado) é descartado: o arquivo final é inteiro, sem
+    bytes duplicados, e a recuperação conta como tentativa."""
+    fonte, url = servidor
+    _retomada(fonte)
+    if defeito == "total-diferente":
+        # o total do começo do arquivo vem do ETag de tamanho
+        fonte.etag = f'"1793725707.93-{TOTAL}"'
+    fonte.defeito_206 = defeito
+    path = _dl(url, tmp_path / "f.csv", is_async=is_async, attempts=3, chunk_size=4096)
+    assert path.read_bytes() == FULL
+    assert fonte.gets == [None, "bytes=28672-", None]
+    manifest = DownloadManifest.read_json(tmp_path / "f.csv.manifest.json")
+    assert manifest.size_bytes == TOTAL
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_206_que_nao_repete_o_etag_mantem_o_do_parcial_no_manifesto(
+    servidor, tmp_path, is_async
+):
+    fonte, url = servidor
+    _retomada(fonte)
+    fonte.last_modified = LM1
+    fonte.defeito_206 = "sem-validadores"
+    path = _dl(url, tmp_path / "f.csv", is_async=is_async, chunk_size=4096)
+    assert path.read_bytes() == FULL
+    assert fonte.gets == [None, "bytes=28672-"]
+    meta = DownloadManifest.read_json(tmp_path / "f.csv.manifest.json").source_meta
+    assert meta is not None
+    assert meta.etag == '"v1"'
+    assert meta.last_modified is not None
