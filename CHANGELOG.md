@@ -7,6 +7,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-12
+
 ### Adicionado
 
 - `HttpClient.download_with_manifest` e `AsyncHttpClient.download_with_manifest` ganham `expected_size` (opcional, `None` por padrão): o tamanho que o chamador conhece do recurso, por exemplo o `size` de um catálogo, para servidores que respondem em partes (`Transfer-Encoding: chunked`) sem `Content-Length`. Só vale quando a própria resposta não diz o tamanho (sem `Content-Length`, sem total no `Content-Range` e sem `ETag` no formato `"<mtime>-<tamanho>"`; um corpo comprimido também não diz): a precedência é `Content-Length`, `Content-Range`, `ETag` com tamanho, e só então o `expected_size`. Nesse caso: (1) um download que termina com menos bytes que `expected_size` é tentado de novo (ver "Retomada" abaixo) e, esgotadas as tentativas, levanta `IncompleteDownloadError` (com `source`, o recebido e o esperado), sem promover o arquivo nem gravar o manifesto; (2) o frescor confere o tamanho: um arquivo local, ou um sidecar com `size_bytes`, menor que `expected_size` não é fresco e o recurso é baixado de novo. Mais bytes que o `expected_size` são aceitos nos dois casos, porque o catálogo pode estar velho e tratá-lo como verdade rebaixaria os mesmos bytes a cada rodada. Consequência: um `size` errado no catálogo, **maior** que o arquivo real, é erro a cada rodada até o catálogo ser corrigido; o custo por recurso é de no máximo `attempts` corpos inteiros (`attempts` + 1 se a fonte manda `ETag` forte ou `Last-Modified` e ignora `Range`). Sem `expected_size` nada muda.
