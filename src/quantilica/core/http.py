@@ -41,6 +41,7 @@ from .manifests import (
     ModifiedSource,
     SourceMetadata,
     enrich_sidecar_source_meta,
+    etag_implied_size,
     has_source_metadata,
     manifest_matches_remote,
     manifest_sidecar_path,
@@ -225,38 +226,43 @@ class IncompleteDownloadError(StorageError):
     """A body without ``Content-Length`` ended short of the size the server implied.
 
     Raised (after retries/resumes are exhausted) when the downloaded size is
-    smaller than the total advertised by ``Content-Range`` or by an
-    ``ETag`` of the form ``"<mtime>-<size>"``. The temporary file is never
+    smaller than the total advertised by ``Content-Range``, by an ``ETag`` of
+    the form ``"<mtime>-<size>"`` or by the caller (``expected_size``, e.g. the
+    size a catalog lists for the resource). The temporary file is never
     promoted and no manifest is written.
     """
 
 
 _CONTENT_RANGE_TOTAL_RE = re.compile(r"^\s*bytes\s+(?:\d+-\d+|\*)/(\d+)\s*$", re.I)
-# Strict ``"<mtime>-<size>"`` ETag (Apache/ckan and common servers). Heuristic:
-# any other shape (opaque hashes, multi-part tokens) is ignored.
-_ETAG_SIZE_RE = re.compile(r'^(W/)?"?\d+(\.\d+)?-(\d+)"?$')
 
 
-def _implied_total(headers: Mapping[str, str]) -> tuple[int, str] | None:
+def _implied_total(
+    headers: Mapping[str, str], expected_size: int | None = None
+) -> tuple[int, str] | None:
     """Return ``(total_bytes, source)`` implied by headers lacking Content-Length.
 
     ``source`` is ``"content-range"`` (authoritative: any difference is an
-    error) or ``"etag"`` (heuristic: only a smaller download is an error).
-    Returns ``None`` when ``Content-Length`` is present, the body is
-    content-encoded (decoded size differs from the wire size), or nothing
-    usable is advertised.
+    error), ``"etag"`` or ``"catalog"`` (heuristics: only a smaller download is
+    an error). ``"catalog"`` is the caller's ``expected_size``, used only when
+    the response itself implies nothing, which includes the content-encoded
+    case: the size the caller knows is the decoded one, the one that is
+    compared with the bytes written.
+    Returns ``None`` when ``Content-Length`` is present, or when nothing
+    usable is advertised; a content-encoded body (decoded size differs from
+    the wire size) implies nothing by itself.
     """
     if headers.get("Content-Length"):
         return None
     encoding = (headers.get("Content-Encoding") or "").strip().lower()
-    if encoding and encoding != "identity":
-        return None
-    match = _CONTENT_RANGE_TOTAL_RE.match(headers.get("Content-Range") or "")
-    if match:
-        return int(match.group(1)), "content-range"
-    match = _ETAG_SIZE_RE.match((headers.get("ETag") or "").strip())
-    if match and int(match.group(3)) > 0:
-        return int(match.group(3)), "etag"
+    if not encoding or encoding == "identity":
+        match = _CONTENT_RANGE_TOTAL_RE.match(headers.get("Content-Range") or "")
+        if match:
+            return int(match.group(1)), "content-range"
+        etag_total = etag_implied_size(headers.get("ETag"))
+        if etag_total is not None:
+            return etag_total, "etag"
+    if expected_size is not None and expected_size > 0:
+        return int(expected_size), "catalog"
     return None
 
 
@@ -266,10 +272,10 @@ def _is_incomplete(
     total, source = implied
     if downloaded == total:
         return False
-    if source == "etag" and downloaded > total:
+    if source in ("etag", "catalog") and downloaded > total:
         logger.debug(
             f"Downloaded {downloaded} bytes, more than the {total} implied by the "
-            "ETag; ignoring (ETag may be stale)"
+            f"{source}; ignoring ({source} may be stale)"
         )
         return False
     return True
@@ -1162,6 +1168,7 @@ class HttpClient:
         deduplicate_by_sha256: bool = False,
         source_modified: dt.datetime | None = None,
         modified_source: str | None = None,
+        expected_size: int | None = None,
     ) -> Path:
         """Stream a URL to disk with freshness check, atomic write, and manifest.
 
@@ -1255,12 +1262,27 @@ class HttpClient:
                 is taken as UTC), used only when the server sends no
                 ``Last-Modified``.
             modified_source: Provenance of ``source_modified``.
+            expected_size: The size in bytes the caller knows the resource has
+                (e.g. the ``size`` a catalog lists), for servers that state no
+                size in the response (chunked, no ``Content-Length``). Used
+                only when the response implies none by itself (no
+                ``Content-Length``, ``Content-Range`` total or size-bearing
+                ``ETag``; a content-encoded body implies none either). Then:
+                a local file of a different size (or a sidecar whose
+                ``size_bytes`` differs) is not fresh, and a download that ends
+                with fewer bytes than ``expected_size`` is retried and, once
+                the attempts run out, raises :class:`IncompleteDownloadError`
+                without promoting the file or writing the manifest (a download
+                with more bytes is accepted: the catalog may be stale). ``None``
+                (default) or a non-positive value leaves the behavior as before.
 
         Returns:
             Path: The path to the downloaded file.
 
         Raises:
             StorageError: If there is insufficient disk space or a stream error.
+            IncompleteDownloadError: If the body ended short of the size the
+                server or ``expected_size`` implied.
         """
         target = Path(target_path)
         policy = self._policy_for(url)
@@ -1282,7 +1304,10 @@ class HttpClient:
             else:
                 if not force:
                     up_to_date, ephemeral = _head_fresh(
-                        head, target, check_size=check_size
+                        head,
+                        target,
+                        check_size=check_size,
+                        expected_size=expected_size,
                     )
                     if up_to_date:
                         if ephemeral:
@@ -1343,7 +1368,7 @@ class HttpClient:
                                 response.headers.get("Content-Length", 0) or 0
                             )
                             total = downloaded + expected_len
-                            implied = _implied_total(response.headers)
+                            implied = _implied_total(response.headers, expected_size)
                             size_verified = expected_len > 0 or implied is not None
                             needed_bytes = (
                                 (total - downloaded)
@@ -2333,6 +2358,7 @@ class AsyncHttpClient:
         expected_format: ExpectedFormat | None = None,
         source_modified: dt.datetime | None = None,
         modified_source: str | None = None,
+        expected_size: int | None = None,
     ) -> Path:
         """Stream a URL to disk asynchronously with freshness check and manifest.
 
@@ -2356,6 +2382,9 @@ class AsyncHttpClient:
             source_modified: A source date known to the caller, used only when
                 the server sends no ``Last-Modified``.
             modified_source: Provenance of ``source_modified``.
+            expected_size: The size the caller knows the resource has, for
+                servers that state none (see the sync
+                :meth:`download_with_manifest`).
 
         Returns:
             Path: The path to the downloaded file.
@@ -2378,7 +2407,10 @@ class AsyncHttpClient:
             else:
                 if not force:
                     up_to_date, ephemeral = _head_fresh(
-                        head, target, check_size=check_size
+                        head,
+                        target,
+                        check_size=check_size,
+                        expected_size=expected_size,
                     )
                     if up_to_date:
                         if ephemeral:
@@ -2436,7 +2468,7 @@ class AsyncHttpClient:
                                 response.headers.get("Content-Length", 0) or 0
                             )
                             total = downloaded + expected_len
-                            implied = _implied_total(response.headers)
+                            implied = _implied_total(response.headers, expected_size)
                             size_verified = expected_len > 0 or implied is not None
                             outcome["etag"] = response.headers.get("ETag")
                             outcome["last_modified"] = response.headers.get(
@@ -2869,6 +2901,7 @@ def _is_up_to_date_via_manifest(
     manifest: DownloadManifest,
     *,
     check_size: bool = True,
+    expected_size: int | None = None,
 ) -> bool:
     """Check up-to-date status using a sidecar manifest instead of file stat.
 
@@ -2890,6 +2923,8 @@ def _is_up_to_date_via_manifest(
         remote_modified=_parse_http_datetime(response.headers.get("Last-Modified")),
         remote_etag=response.headers.get("ETag"),
         check_size=check_size,
+        # The server's own Content-Length wins over what the caller knows.
+        expected_size=expected_size if remote_size is None else None,
     )
 
 
@@ -2898,6 +2933,7 @@ def _head_fresh(
     target: Path,
     *,
     check_size: bool = True,
+    expected_size: int | None = None,
 ) -> tuple[bool, bool]:
     """Return ``(up_to_date, ephemeral)`` for the download freshness check.
 
@@ -2907,7 +2943,9 @@ def _head_fresh(
     """
     if target.exists():
         return (
-            not _is_remote_more_recent(response, target, check_size=check_size),
+            not _is_remote_more_recent(
+                response, target, check_size=check_size, expected_size=expected_size
+            ),
             False,
         )
     sidecar = manifest_sidecar_path(target)
@@ -2918,7 +2956,9 @@ def _head_fresh(
     except (AttributeError, OSError, TypeError, ValueError):
         # Corrupted/unexpected sidecar payload -> fail-safe: redownload.
         return (False, False)
-    fresh = _is_up_to_date_via_manifest(response, manifest, check_size=check_size)
+    fresh = _is_up_to_date_via_manifest(
+        response, manifest, check_size=check_size, expected_size=expected_size
+    )
     return (bool(fresh), bool(fresh))
 
 
@@ -2927,11 +2967,21 @@ def is_remote_more_recent(
     local_path: Path,
     *,
     check_size: bool = True,
+    expected_size: int | None = None,
 ) -> bool:
     """Check if the remote resource is more recent than the local file.
 
     Shared freshness predicate used by both ``download`` (sync) and
     ``check`` (verification-only) flows so they always agree.
+
+    With ``check_size`` the size of the local file is compared with the
+    remote one, taken from the first source that has it: ``Content-Length``
+    (any difference means stale), an ``ETag`` of the form
+    ``"<mtime>-<size>"`` (a smaller local file means stale: it is a truncated
+    or outdated copy) and, when the response states no size at all (a chunked
+    or content-encoded body), ``expected_size`` (the size the caller knows,
+    e.g. from a catalog: any difference means stale). Without any of them
+    only ``Last-Modified`` decides, as before.
 
     When the local file was deleted (ephemeral retention) but the
     ``<file>.manifest.json`` sidecar survives, freshness is judged against
@@ -2946,20 +2996,30 @@ def is_remote_more_recent(
         except (AttributeError, OSError, TypeError, ValueError):
             # Corrupted/unexpected sidecar payload -> fail-safe: refetch.
             return True
-        if not _is_up_to_date_via_manifest(response, manifest, check_size=check_size):
+        if not _is_up_to_date_via_manifest(
+            response, manifest, check_size=check_size, expected_size=expected_size
+        ):
             return True
         return False
 
     # 1. Check size if requested
     if check_size:
         content_length = response.headers.get("Content-Length")
+        content_length_ok = False
         if content_length:
             try:
                 remote_size = int(content_length)
+                content_length_ok = True
                 if local_path.stat().st_size != remote_size:
                     return True
             except (ValueError, TypeError):
-                pass
+                content_length_ok = False
+        if not content_length_ok:
+            with contextlib.suppress(OSError):
+                if _size_says_stale(
+                    response.headers, local_path.stat().st_size, expected_size
+                ):
+                    return True
 
     # 2. Check Last-Modified
     last_modified = response.headers.get("Last-Modified")
@@ -2975,6 +3035,25 @@ def is_remote_more_recent(
         return local_path.stat().st_mtime < (remote_mtime - 1)
     except (ValueError, TypeError, OSError):
         return True
+
+
+def _size_says_stale(
+    headers: Mapping[str, str], local_size: int, expected_size: int | None
+) -> bool:
+    """Whether a size the response (or the caller) states says the local file is stale.
+
+    Only used when ``Content-Length`` is absent. ``Content-Range`` is not
+    consulted here: a freshness probe is not a ranged request.
+    """
+    implied = _implied_total(headers, expected_size)
+    if implied is None:
+        return False
+    total, source = implied
+    if source == "catalog":
+        return local_size != total
+    if source == "etag":
+        return local_size < total
+    return False
 
 
 _is_remote_more_recent = is_remote_more_recent

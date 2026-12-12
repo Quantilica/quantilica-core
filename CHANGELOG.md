@@ -7,6 +7,16 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Adicionado
+
+- `HttpClient.download_with_manifest` e `AsyncHttpClient.download_with_manifest` ganham `expected_size` (opcional, `None` por padrão): o tamanho que o chamador conhece do recurso, por exemplo o `size` de um catálogo, para servidores que respondem em partes (`Transfer-Encoding: chunked`) sem `Content-Length`. Só vale quando a própria resposta não diz o tamanho (sem `Content-Length`, sem total no `Content-Range` e sem `ETag` no formato `"<mtime>-<tamanho>"`; um corpo comprimido também não diz). Nesse caso: (1) um download que termina com menos bytes que `expected_size` é tentado de novo e, esgotadas as tentativas, levanta `IncompleteDownloadError` com o recebido e o esperado, sem promover o arquivo nem gravar o manifesto (mais bytes que o catálogo são aceitos: o catálogo pode estar velho); (2) o frescor passa a conferir o tamanho: um arquivo local de tamanho diferente, ou um sidecar cujo `size_bytes` difere, não é fresco e o recurso é baixado de novo. Sem `expected_size` nada muda.
+- `is_remote_more_recent(..., expected_size=...)` e `manifest_matches_remote(..., expected_size=...)` aceitam o mesmo tamanho. Nova `quantilica.core.manifests.etag_implied_size`: o tamanho que um `ETag` `"<mtime>-<tamanho>"` carrega (`None` se o formato é outro).
+
+### Corrigido
+
+- Frescor de servidor chunked sem `Content-Length`: um arquivo local cortado (menor que o tamanho do `ETag` `"<mtime>-<tamanho>"` do HEAD) era tido como em dia quando a fonte não manda `Last-Modified`, e o recurso nunca era baixado de novo. Agora um arquivo local menor que o tamanho do `ETag` é rebaixado. Um `ETag` com tamanho menor que o local é ignorado, como já era no download (o `ETag` pode estar velho).
+- Só sidecar (bruto removido): um sidecar de download que ficou menor que o tamanho do próprio `ETag` gravado deixa de casar com o `ETag` remoto igual e é rebaixado.
+
 ## [0.33.1] - 2026-12-11
 
 ### Corrigido

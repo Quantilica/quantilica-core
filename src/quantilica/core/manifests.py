@@ -432,6 +432,24 @@ def parse_remote_datetime(value: str | None) -> dt.datetime | None:
     return parsed
 
 
+# Strict ``"<mtime>-<size>"`` ETag (Apache/ckan and common servers). Heuristic:
+# any other shape (opaque hashes, multi-part tokens) is ignored.
+_ETAG_SIZE_RE = re.compile(r'^(W/)?"?\d+(\.\d+)?-(\d+)"?$')
+
+
+def etag_implied_size(etag: str | None) -> int | None:
+    """Size in bytes carried by an ``ETag`` of the form ``"<mtime>-<size>"``.
+
+    Heuristic: only that strict shape (``"1793725707.93-55520058"``, optionally
+    weak) counts; opaque hashes and multi-part tokens answer ``None``, and so
+    does a zero size.
+    """
+    match = _ETAG_SIZE_RE.match((etag or "").strip())
+    if match and int(match.group(3)) > 0:
+        return int(match.group(3))
+    return None
+
+
 def manifest_matches_remote(
     manifest: DownloadManifest,
     *,
@@ -439,6 +457,7 @@ def manifest_matches_remote(
     remote_modified: dt.datetime | None,
     remote_etag: str | None = None,
     check_size: bool = True,
+    expected_size: int | None = None,
 ) -> bool:
     """Tell whether the remote resource is unchanged since ``manifest`` was written.
 
@@ -447,6 +466,10 @@ def manifest_matches_remote(
     Shared by the HTTP and FTP clients so both agree. Conservative: any
     missing piece of evidence answers ``False`` (the caller downloads).
 
+    - A recorded download that is smaller than the size its own ``ETag``
+      carries (``"<mtime>-<size>"``), or different from ``expected_size`` (the
+      size the caller knows the remote has), was incomplete or is outdated:
+      never a match, whatever the ``ETag`` or the dates say.
     - A remote ``ETag`` equal to the recorded one is a strong match.
     - Otherwise the remote modification date is required, and it must not be
       newer than the recorded one (``source_meta.last_modified``, falling
@@ -460,8 +483,19 @@ def manifest_matches_remote(
         remote_modified: Remote modification instant (aware), or ``None``.
         remote_etag: Remote ``ETag``, when the protocol has one.
         check_size: Whether the size must match (``remote_size`` known).
+        expected_size: Size the caller knows the remote resource has (e.g. from
+            a catalog), when the remote does not state it. A recorded
+            ``size_bytes`` that differs is not a match.
     """
     source_meta = manifest.source_meta
+
+    if expected_size is not None and expected_size > 0:
+        if manifest.size_bytes != expected_size:
+            return False
+    if source_meta is not None:
+        recorded_total = etag_implied_size(source_meta.etag)
+        if recorded_total is not None and manifest.size_bytes < recorded_total:
+            return False
 
     if (
         remote_etag
