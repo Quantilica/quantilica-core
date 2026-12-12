@@ -645,13 +645,16 @@ def test_download_with_manifest_resumes_after_midstream_failure(tmp_path):
     def handler(request):
         calls.append((request.method, request.headers.get("range")))
         if request.method == "HEAD":
-            return httpx2.Response(200, headers={"Content-Length": str(len(payload))})
+            return httpx2.Response(
+                200, headers={"Content-Length": str(len(payload)), "ETag": '"v1"'}
+            )
         if request.headers.get("range") == f"bytes={piece * fail_after}-":
             rest = payload[piece * fail_after :]
             return httpx2.Response(
                 206,
                 headers={
                     "Content-Length": str(len(rest)),
+                    "ETag": '"v1"',
                     "Content-Range": (
                         f"bytes {piece * fail_after}-{len(payload) - 1}/{len(payload)}"
                     ),
@@ -660,7 +663,7 @@ def test_download_with_manifest_resumes_after_midstream_failure(tmp_path):
             )
         return httpx2.Response(
             200,
-            headers={"Content-Length": str(len(payload))},
+            headers={"Content-Length": str(len(payload)), "ETag": '"v1"'},
             content=failing_content(),
         )
 
@@ -698,18 +701,20 @@ def test_download_with_manifest_restarts_when_server_ignores_range(tmp_path):
 
     def handler(request):
         if request.method == "HEAD":
-            return httpx2.Response(200, headers={"Content-Length": str(len(payload))})
+            return httpx2.Response(
+                200, headers={"Content-Length": str(len(payload)), "ETag": '"v1"'}
+            )
         seen_ranges.append(request.headers.get("range"))
         # Server ignores Range: always 200 full body.
         if len(seen_ranges) == 1:
             return httpx2.Response(
                 200,
-                headers={"Content-Length": str(len(payload))},
+                headers={"Content-Length": str(len(payload)), "ETag": '"v1"'},
                 content=failing_content(),
             )
         return httpx2.Response(
             200,
-            headers={"Content-Length": str(len(payload))},
+            headers={"Content-Length": str(len(payload)), "ETag": '"v1"'},
             content=payload,
         )
 
@@ -729,6 +734,41 @@ def test_download_with_manifest_restarts_when_server_ignores_range(tmp_path):
 
     assert out.read_bytes() == payload
     assert seen_ranges == [None, f"bytes={piece * fail_after}-"]
+
+
+def test_download_with_manifest_without_validator_restarts_from_zero(tmp_path):
+    """Sem ETag nem Last-Modified nada prova que os próximos bytes são do mesmo
+    arquivo: a transferência recomeça, sem ``Range``."""
+    piece = 64
+    payload = b"y" * (piece * 4)
+    seen_ranges = []
+
+    def failing_content():
+        yield payload[:piece]
+        raise httpx2.ReadError("connection reset")
+
+    def handler(request):
+        if request.method == "HEAD":
+            return httpx2.Response(200, headers={"Content-Length": str(len(payload))})
+        seen_ranges.append(request.headers.get("range"))
+        content = failing_content() if len(seen_ranges) == 1 else payload
+        return httpx2.Response(
+            200, headers={"Content-Length": str(len(payload))}, content=content
+        )
+
+    client = HttpClient(
+        attempts=2, retry_base_delay=0.01, transport=httpx2.MockTransport(handler)
+    )
+    out = client.download_with_manifest(
+        "https://example.test/data.bin",
+        tmp_path / "data.bin",
+        source_id="src",
+        dataset_id="ds",
+        producer="test",
+        chunk_size=piece,
+    )
+    assert out.read_bytes() == payload
+    assert seen_ranges == [None, None]
 
 
 def _ephemeral_handler_factory(

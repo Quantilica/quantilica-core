@@ -432,9 +432,12 @@ def parse_remote_datetime(value: str | None) -> dt.datetime | None:
     return parsed
 
 
-# Strict ``"<mtime>-<size>"`` ETag (Apache/ckan and common servers). Heuristic:
-# any other shape (opaque hashes, multi-part tokens) is ignored.
-_ETAG_SIZE_RE = re.compile(r'^(W/)?"?\d+(\.\d+)?-(\d+)"?$')
+# Strict ``"<mtime>-<size>"`` ETag with a fractional mtime
+# (``"1793725707.93-55520058"``). Heuristic: any other shape is ignored, notably
+# the hex ``"<size>-<mtime>"`` of Apache and ``"<mtime>-<size>"`` of nginx (both
+# hexadecimal, no fractional part), which
+# would read a timestamp as a size.
+_ETAG_SIZE_RE = re.compile(r'^(W/)?"?\d+\.\d+-(\d+)"?$')
 
 
 def etag_implied_size(etag: str | None) -> int | None:
@@ -445,8 +448,8 @@ def etag_implied_size(etag: str | None) -> int | None:
     does a zero size.
     """
     match = _ETAG_SIZE_RE.match((etag or "").strip())
-    if match and int(match.group(3)) > 0:
-        return int(match.group(3))
+    if match and int(match.group(2)) > 0:
+        return int(match.group(2))
     return None
 
 

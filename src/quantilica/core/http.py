@@ -286,8 +286,21 @@ def _is_incomplete(
     return True
 
 
-_HEURISTIC_SOURCES = ("etag", "catalog")
-"""Implied-size sources that are heuristics (the ETag or the catalog may be stale)."""
+def _resume_changed(
+    headers: Mapping[str, str], etag: str | None, last_modified: str | None
+) -> bool:
+    """Whether a resumed (206) response states validators other than the original's.
+
+    A server that ignores ``If-Range`` (RFC 9110 requires evaluating it) would
+    otherwise serve the new file's tail to be glued to the old file's head.
+    """
+    new_etag = headers.get("ETag")
+    if etag and new_etag:
+        return new_etag.strip() != etag.strip()
+    new_lm = headers.get("Last-Modified")
+    if last_modified and new_lm:
+        return new_lm.strip() != last_modified.strip()
+    return False
 
 
 def _if_range_validator(headers: Mapping[str, str]) -> str | None:
@@ -1365,12 +1378,13 @@ class HttpClient:
             resumes = 0
             total = 0
             size_verified = False
-            # Validator of the response that began the partial file, and whether
-            # the last failure was a size heuristic (ETag/catalog) calling it
-            # incomplete: a resume then only goes through ``If-Range``, so a
-            # file replaced meanwhile is never glued to the old bytes.
+            # ETag / Last-Modified of the response that began the partial file.
+            # Every resume carries them as ``If-Range`` (and a 206 whose own
+            # validators differ is discarded); without any, the transfer starts
+            # over: a file replaced meanwhile is never glued to the old bytes.
+            partial_etag: str | None = None
+            partial_lm: str | None = None
             partial_validator: str | None = None
-            heuristic_incomplete = False
             try:
                 while True:
                     start_downloaded = downloaded
@@ -1378,7 +1392,7 @@ class HttpClient:
                     req_headers = dict(headers or {})
                     if downloaded:
                         req_headers["Range"] = f"bytes={downloaded}-"
-                        if heuristic_incomplete and partial_validator is not None:
+                        if partial_validator is not None:
                             req_headers["If-Range"] = partial_validator
                     if progress is not None:
                         progress(downloaded, downloaded)
@@ -1394,6 +1408,20 @@ class HttpClient:
                                 downloaded = 0
                                 restarted = True
                                 digest = hashlib.sha256()
+                            if (
+                                downloaded
+                                and response.status_code == 206
+                                and _resume_changed(
+                                    response.headers, partial_etag, partial_lm
+                                )
+                            ):
+                                changed = IncompleteDownloadError(
+                                    f"The source of {target.name} changed while "
+                                    "it was being resumed; discarding the partial "
+                                    "file"
+                                )
+                                changed.source = "changed"
+                                raise changed
                             expected_len = int(
                                 response.headers.get("Content-Length", 0) or 0
                             )
@@ -1444,6 +1472,8 @@ class HttpClient:
                                 restarted = True
                                 digest = hashlib.sha256()
                             if mode == "wb":
+                                partial_etag = response.headers.get("ETag")
+                                partial_lm = response.headers.get("Last-Modified")
                                 partial_validator = _if_range_validator(
                                     response.headers
                                 )
@@ -1516,7 +1546,9 @@ class HttpClient:
                             )
                             downloaded = 0
                             digest = hashlib.sha256()
-                            last_error = exc
+                            if not isinstance(last_error, IncompleteDownloadError):
+                                # Keep the more telling error (received x expected).
+                                last_error = exc
                             failures += 1
                             if failures >= self.attempts:
                                 break
@@ -1526,23 +1558,25 @@ class HttpClient:
                         last_error = exc
                     except (*DEFAULT_RETRY_EXCEPTIONS, IncompleteDownloadError) as exc:
                         last_error = exc
-                        heuristic_incomplete = (
+                        if (
                             isinstance(exc, IncompleteDownloadError)
-                            and exc.source in _HEURISTIC_SOURCES
-                        )
-                        if heuristic_incomplete and partial_validator is None:
-                            # Nothing to prove the next bytes are the same file:
-                            # start over rather than gluing two versions.
-                            self.logger.debug(
-                                f"No validator to resume {target.name}; restarting"
-                            )
+                            and exc.source == "changed"
+                        ):
                             downloaded = 0
                             restarted = True
                             digest = hashlib.sha256()
-                            heuristic_incomplete = False
                     else:
                         succeeded = True
                         break
+                    if downloaded and partial_validator is None and not restarted:
+                        # Nothing proves the next bytes belong to the same file:
+                        # start over rather than gluing two versions.
+                        self.logger.debug(
+                            f"No validator to resume {target.name}; restarting"
+                        )
+                        downloaded = 0
+                        restarted = True
+                        digest = hashlib.sha256()
                     if downloaded > start_downloaded and not restarted:
                         # Progress made (and the server honored ``Range``
                         # when one was sent): this failure does not consume
@@ -2500,12 +2534,13 @@ class AsyncHttpClient:
             resumes = 0
             total = 0
             size_verified = False
-            # Validator of the response that began the partial file, and whether
-            # the last failure was a size heuristic (ETag/catalog) calling it
-            # incomplete: a resume then only goes through ``If-Range``, so a
-            # file replaced meanwhile is never glued to the old bytes.
+            # ETag / Last-Modified of the response that began the partial file.
+            # Every resume carries them as ``If-Range`` (and a 206 whose own
+            # validators differ is discarded); without any, the transfer starts
+            # over: a file replaced meanwhile is never glued to the old bytes.
+            partial_etag: str | None = None
+            partial_lm: str | None = None
             partial_validator: str | None = None
-            heuristic_incomplete = False
             try:
                 while True:
                     start_downloaded = downloaded
@@ -2513,7 +2548,7 @@ class AsyncHttpClient:
                     req_headers = dict(headers or {})
                     if downloaded:
                         req_headers["Range"] = f"bytes={downloaded}-"
-                        if heuristic_incomplete and partial_validator is not None:
+                        if partial_validator is not None:
                             req_headers["If-Range"] = partial_validator
                     if progress is not None:
                         progress(downloaded, downloaded)
@@ -2528,6 +2563,20 @@ class AsyncHttpClient:
                                 downloaded = 0
                                 restarted = True
                                 digest = hashlib.sha256()
+                            if (
+                                downloaded
+                                and response.status_code == 206
+                                and _resume_changed(
+                                    response.headers, partial_etag, partial_lm
+                                )
+                            ):
+                                changed = IncompleteDownloadError(
+                                    f"The source of {target.name} changed while "
+                                    "it was being resumed; discarding the partial "
+                                    "file"
+                                )
+                                changed.source = "changed"
+                                raise changed
                             expected_len = int(
                                 response.headers.get("Content-Length", 0) or 0
                             )
@@ -2557,6 +2606,8 @@ class AsyncHttpClient:
                                 restarted = True
                                 digest = hashlib.sha256()
                             if mode == "wb":
+                                partial_etag = response.headers.get("ETag")
+                                partial_lm = response.headers.get("Last-Modified")
                                 partial_validator = _if_range_validator(
                                     response.headers
                                 )
@@ -2601,7 +2652,9 @@ class AsyncHttpClient:
                             )
                             downloaded = 0
                             digest = hashlib.sha256()
-                            last_error = exc
+                            if not isinstance(last_error, IncompleteDownloadError):
+                                # Keep the more telling error (received x expected).
+                                last_error = exc
                             failures += 1
                             if failures >= self.attempts:
                                 break
@@ -2611,23 +2664,25 @@ class AsyncHttpClient:
                         last_error = exc
                     except (*DEFAULT_RETRY_EXCEPTIONS, IncompleteDownloadError) as exc:
                         last_error = exc
-                        heuristic_incomplete = (
+                        if (
                             isinstance(exc, IncompleteDownloadError)
-                            and exc.source in _HEURISTIC_SOURCES
-                        )
-                        if heuristic_incomplete and partial_validator is None:
-                            # Nothing to prove the next bytes are the same file:
-                            # start over rather than gluing two versions.
-                            self.logger.debug(
-                                f"No validator to resume {target.name}; restarting"
-                            )
+                            and exc.source == "changed"
+                        ):
                             downloaded = 0
                             restarted = True
                             digest = hashlib.sha256()
-                            heuristic_incomplete = False
                     else:
                         succeeded = True
                         break
+                    if downloaded and partial_validator is None and not restarted:
+                        # Nothing proves the next bytes belong to the same file:
+                        # start over rather than gluing two versions.
+                        self.logger.debug(
+                            f"No validator to resume {target.name}; restarting"
+                        )
+                        downloaded = 0
+                        restarted = True
+                        digest = hashlib.sha256()
                     if downloaded > start_downloaded and not restarted:
                         # Progress made (and the server honored ``Range``
                         # when one was sent): this failure does not consume

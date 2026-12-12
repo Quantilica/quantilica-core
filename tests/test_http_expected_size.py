@@ -61,6 +61,11 @@ class Fonte:
     content_length: bool = False
     # O HEAD não manda ETag (o GET manda).
     head_sem_etag: bool = False
+    # Servidor que ignora If-Range (mas honra Range): contra a RFC, mas existe.
+    ignora_if_range: bool = False
+    # Quantas respostas 206 são cortadas (abruptas) depois de ``cut_206`` bytes.
+    cortar_206: int = 0
+    cut_206: int = 20000
     # Chamado com o número do GET, antes de responder (a fonte muda no meio).
     on_get: Callable[[int], None] | None = None
     gets: list[str | None] = field(default_factory=list)
@@ -116,20 +121,35 @@ def _make_handler(fonte: Fonte) -> type[BaseHTTPRequestHandler]:
                 self.wfile.write(body)
                 return
             validator = self.headers.get("If-Range")
-            if validator is not None and validator not in (
-                fonte.etag,
-                fonte.last_modified,
+            if (
+                validator is not None
+                and not fonte.ignora_if_range
+                and validator
+                not in (
+                    fonte.etag,
+                    fonte.last_modified,
+                )
             ):
                 rng = None  # o arquivo mudou: resposta inteira, como manda o HTTP
             if rng and fonte.honor_range:
                 start = int(rng.removeprefix("bytes=").rstrip("-"))
+                if start >= len(body):
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{len(body)}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 extra = {}
                 if fonte.content_range:
                     extra["Content-Range"] = (
                         f"bytes {start}-{len(body) - 1}/{len(body)}"
                     )
                 self._headers(206, extra)
-                self._write(body[start:], cut=None)
+                if fonte.cortar_206 > 0:
+                    fonte.cortar_206 -= 1
+                    self._write(body[start:], cut=fonte.cut_206, abrupto=True)
+                else:
+                    self._write(body[start:], cut=None)
                 return
             cut = fonte.cut
             if fonte.cut_first_only and len(fonte.gets) > 1:
@@ -137,12 +157,14 @@ def _make_handler(fonte: Fonte) -> type[BaseHTTPRequestHandler]:
             self._headers(200)
             self._write(body, cut=cut)
 
-        def _write(self, body: bytes, *, cut: int | None) -> None:
+        def _write(
+            self, body: bytes, *, cut: int | None, abrupto: bool = False
+        ) -> None:
             sent = body if cut is None else body[:cut]
             for i in range(0, len(sent), 4096):
                 piece = sent[i : i + 4096]
                 self.wfile.write(b"%x\r\n" % len(piece) + piece + b"\r\n")
-            if cut is None or fonte.end == "limpo":
+            if cut is None or (fonte.end == "limpo" and not abrupto):
                 self.wfile.write(b"0\r\n\r\n")
             self.wfile.flush()
             if cut is not None:
@@ -165,8 +187,8 @@ def servidor() -> Iterator[tuple[Fonte, str]]:
         thread.join(timeout=5)
 
 
-def _dl(url: str, path: Path, *, is_async: bool = False, **extra):
-    kw = dict(attempts=2, retry_base_delay=0.0)
+def _dl(url: str, path: Path, *, is_async: bool = False, attempts: int = 2, **extra):
+    kw = dict(attempts=attempts, retry_base_delay=0.0)
     opts = dict(source_id="s", dataset_id="d", producer="t", **extra)
     if is_async:
         return asyncio.run(
@@ -231,45 +253,51 @@ def test_baixou_mais_que_o_catalogo_aceita(servidor, tmp_path):
     assert path.read_bytes() == FULL
 
 
-def test_corte_so_com_catalogo_recomeca_do_zero_sem_range(servidor, tmp_path):
+@pytest.mark.parametrize("is_async", [False, True])
+def test_corte_so_com_catalogo_recomeca_do_zero_sem_range(servidor, tmp_path, is_async):
     """Sem validador (ETag forte/Last-Modified) não há como provar que são os
     mesmos bytes: nada de ``Range``, a transferência recomeça."""
     fonte, url = servidor
     fonte.cut = CUT
     fonte.cut_first_only = True
     fonte.honor_range = True
-    path = _dl(url, tmp_path / "f.csv", expected_size=TOTAL)
+    path = _dl(url, tmp_path / "f.csv", is_async=is_async, expected_size=TOTAL)
     assert path.read_bytes() == FULL
     assert fonte.gets == [None, None]
 
 
-def test_corte_com_etag_forte_retoma_por_range_com_if_range(servidor, tmp_path):
+@pytest.mark.parametrize("is_async", [False, True])
+def test_corte_com_etag_forte_retoma_por_range_com_if_range(
+    servidor, tmp_path, is_async
+):
     fonte, url = servidor
     fonte.etag = '"opaco-1"'
     fonte.cut = CUT
     fonte.cut_first_only = True
     fonte.honor_range = True
-    path = _dl(url, tmp_path / "f.csv", expected_size=TOTAL)
+    path = _dl(url, tmp_path / "f.csv", is_async=is_async, expected_size=TOTAL)
     assert path.read_bytes() == FULL
     assert fonte.gets == [None, f"bytes={CUT}-"]
     assert fonte.if_ranges == [None, '"opaco-1"']
 
 
-def test_corte_com_last_modified_retoma_com_if_range(servidor, tmp_path):
+@pytest.mark.parametrize("is_async", [False, True])
+def test_corte_com_last_modified_retoma_com_if_range(servidor, tmp_path, is_async):
     fonte, url = servidor
     fonte.etag = 'W/"fraco"'  # fraco não serve de If-Range
     fonte.last_modified = "Tue, 01 Dec 2026 10:00:00 GMT"
     fonte.cut = CUT
     fonte.cut_first_only = True
     fonte.honor_range = True
-    path = _dl(url, tmp_path / "f.csv", expected_size=TOTAL)
+    path = _dl(url, tmp_path / "f.csv", is_async=is_async, expected_size=TOTAL)
     assert path.read_bytes() == FULL
     assert fonte.if_ranges[1] == "Tue, 01 Dec 2026 10:00:00 GMT"
 
 
+@pytest.mark.parametrize("is_async", [False, True])
 @pytest.mark.parametrize("com_etag", [False, True])
 def test_arquivo_trocado_no_meio_do_download_nao_vira_mistura(
-    servidor, tmp_path, com_etag
+    servidor, tmp_path, com_etag, is_async
 ):
     """A 1a resposta (arquivo antigo) é cortada e a fonte troca o arquivo: o
     resultado é o novo inteiro, nunca antigo[:N] + novo[N:]."""
@@ -290,7 +318,7 @@ def test_arquivo_trocado_no_meio_do_download_nao_vira_mistura(
             fonte.etag = '"v2"' if com_etag else None
 
     fonte.on_get = troca
-    path = _dl(url, tmp_path / "f.csv", expected_size=len(novo))
+    path = _dl(url, tmp_path / "f.csv", is_async=is_async, expected_size=len(novo))
     assert path.read_bytes() == novo
     if com_etag:  # a retomada foi condicional e a fonte respondeu inteiro
         assert fonte.if_ranges[1] == '"v1"'
@@ -511,7 +539,7 @@ def _manifest(size: int, etag: str | None) -> DownloadManifest:
 
 def test_etag_implied_size():
     assert etag_implied_size('"1793725707.93-55520058"') == 55520058
-    assert etag_implied_size('W/"1793725707-10"') == 10
+    assert etag_implied_size('W/"1793725707.5-10"') == 10
     assert etag_implied_size('"abc123-def"') is None
     assert etag_implied_size('"1.5-0"') is None
     assert etag_implied_size(None) is None
@@ -590,3 +618,159 @@ def test_com_bruto_e_etag_de_tamanho_ignora_o_catalogo_divergente(servidor, tmp_
     for esperado in (TOTAL - 40, TOTAL + 40, TOTAL - 40, TOTAL + 40):
         _dl(url, tmp_path / "f.csv", expected_size=esperado)
     assert fonte.gets == []
+
+
+# --------------------------------------------------------------------------- #
+# Retomada: If-Range em qualquer retomada, nunca colar duas versões
+# --------------------------------------------------------------------------- #
+
+NOVO = b"data;concessionaria;n\n" + b"".join(
+    b'2025-02-02;"OUTRA";%05d\n' % i for i in range(5000)
+)
+
+
+def _troca_no_2o_get(fonte: Fonte, *, etag: str | None, lm: str | None) -> None:
+    def troca(n: int) -> None:
+        if n == 2:
+            fonte.body = NOVO
+            fonte.etag = '"v2"' if etag else None
+            fonte.last_modified = "Wed, 02 Dec 2026 10:00:00 GMT" if lm else None
+
+    fonte.on_get = troca
+
+
+LM1 = "Tue, 01 Dec 2026 10:00:00 GMT"
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize("validador", ["etag", "last-modified"])
+def test_corte_abrupto_e_troca_da_fonte_nao_mistura(
+    servidor, tmp_path, is_async, validador
+):
+    """Erro de rede (sem tamanho esperado nem ETag de tamanho): a retomada leva
+    If-Range; a fonte trocou o arquivo e responde inteiro, sem emenda."""
+    fonte, url = servidor
+    fonte.etag = '"v1"' if validador == "etag" else None
+    fonte.last_modified = LM1 if validador == "last-modified" else None
+    fonte.cut = 30000
+    fonte.end = "abrupto"
+    fonte.cut_first_only = True
+    fonte.honor_range = True
+    _troca_no_2o_get(fonte, etag=validador == "etag", lm=validador == "last-modified")
+    path = _dl(url, tmp_path / "f.csv", is_async=is_async, chunk_size=4096)
+    assert path.read_bytes() == NOVO
+    assert fonte.if_ranges[1] == ('"v1"' if validador == "etag" else LM1)
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_segunda_retomada_cortada_de_novo_tambem_leva_if_range(
+    servidor, tmp_path, is_async
+):
+    fonte, url = servidor
+    fonte.etag = '"v1"'
+    fonte.cut = 30000
+    fonte.end = "abrupto"
+    fonte.cut_first_only = True
+    fonte.honor_range = True
+    fonte.content_range = True  # a fonte passa a content-range na retomada
+    fonte.cortar_206 = 1
+    fonte.cut_206 = 20000
+    path = _dl(url, tmp_path / "f.csv", is_async=is_async, chunk_size=4096)
+    assert path.read_bytes() == FULL
+    assert len(fonte.gets) == 3
+    assert fonte.if_ranges == [None, '"v1"', '"v1"']
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_corte_abrupto_sem_validador_recomeca_do_zero(servidor, tmp_path, is_async):
+    fonte, url = servidor
+    fonte.cut = 30000
+    fonte.end = "abrupto"
+    fonte.cut_first_only = True
+    fonte.honor_range = True
+    path = _dl(url, tmp_path / "f.csv", is_async=is_async, chunk_size=4096)
+    assert path.read_bytes() == FULL
+    assert fonte.gets == [None, None]
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize("validador", ["etag", "last-modified"])
+def test_servidor_que_ignora_if_range_nao_mistura(
+    servidor, tmp_path, is_async, validador
+):
+    """Servidor que honra ``Range`` mas ignora ``If-Range``: o 206 traz os
+    validadores do arquivo novo, diferentes dos do primeiro, e é descartado."""
+    fonte, url = servidor
+    fonte.etag = '"v1"' if validador == "etag" else None
+    fonte.last_modified = LM1 if validador == "last-modified" else None
+    fonte.cut = 30000
+    fonte.end = "abrupto"
+    fonte.cut_first_only = True
+    fonte.honor_range = True
+    fonte.ignora_if_range = True
+    _troca_no_2o_get(fonte, etag=validador == "etag", lm=validador == "last-modified")
+    path = _dl(url, tmp_path / "f.csv", is_async=is_async, attempts=3, chunk_size=4096)
+    assert path.read_bytes() == NOVO
+    assert fonte.gets == [None, "bytes=28672-", None]  # 7 pedaços de 4096
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_catalogo_maior_com_range_if_range_e_last_modified_mantem_o_erro(
+    servidor, tmp_path, is_async
+):
+    """O 416 da retomada reinicia sem trocar o erro final por um RetryError."""
+    fonte, url = servidor
+    fonte.last_modified = LM1
+    fonte.honor_range = True
+    with pytest.raises(IncompleteDownloadError, match="catalog implies"):
+        _dl(
+            url,
+            tmp_path / "f.csv",
+            is_async=is_async,
+            attempts=3,
+            expected_size=TOTAL + 50,
+        )
+    corpos = [g for g in fonte.gets if g is None]
+    assert len(corpos) <= 3  # no máximo `attempts` corpos inteiros
+    _nada_sobrou(tmp_path)
+
+
+def test_catalogo_maior_com_servidor_que_ignora_range_custa_no_maximo_attempts_mais_um(
+    servidor, tmp_path
+):
+    fonte, url = servidor
+    fonte.last_modified = LM1  # há validador: a 1a falha conta como retomada
+    with pytest.raises(IncompleteDownloadError):
+        _dl(url, tmp_path / "f.csv", attempts=3, expected_size=TOTAL + 50)
+    assert len(fonte.gets) <= 3 + 1
+    _nada_sobrou(tmp_path)
+
+
+# --------------------------------------------------------------------------- #
+# ETag que parece "<mtime>-<tamanho>" mas não é
+# --------------------------------------------------------------------------- #
+
+
+def test_etag_hexadecimal_de_apache_e_nginx_nao_e_tamanho():
+    # INEP: size_bytes 23417192 == 0x1655168; a regex antiga lia o mtime como tamanho
+    assert etag_implied_size('"1655168-6117274930500"') is None
+    assert etag_implied_size('"63885134-1543682"') is None  # nginx (hex)
+    assert etag_implied_size('"1793725707.93-55520058"') == 55520058
+    assert etag_implied_size('W/"1793725707.93-55520058"') == 55520058
+    assert etag_implied_size('"1793725707-55520058"') is None  # sem fração: ambíguo
+
+
+def test_sidecar_de_etag_apache_hexadecimal_continua_casando():
+    etag = '"1655168-6117274930500"'
+    kw = dict(remote_size=None, remote_modified=None, remote_etag=etag)
+    assert manifest_matches_remote(_manifest(23417192, etag), **kw)
+    # nem com o tamanho do Content-Length ele deixa de casar
+    assert manifest_matches_remote(
+        _manifest(23417192, etag), **{**kw, "remote_size": 23417192}
+    )
+
+
+def test_etag_apache_hexadecimal_nao_vira_tamanho_no_download(servidor, tmp_path):
+    fonte, url = servidor
+    fonte.etag = '"1655168-6117274930500"'
+    assert _dl(url, tmp_path / "f.csv").read_bytes() == FULL

@@ -80,7 +80,7 @@ def _nothing_left(tmp_path):
     [
         {"Content-Range": f"bytes 0-{TOTAL - 1}/{TOTAL}"},
         {"ETag": f'"1793725707.93-{TOTAL}"'},
-        {"ETag": f'W/"1793725707-{TOTAL}"'},
+        {"ETag": f'W/"1793725707.5-{TOTAL}"'},
     ],
 )
 def test_truncado_levanta_erro(tmp_path, headers, is_async):
