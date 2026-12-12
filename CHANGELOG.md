@@ -7,6 +7,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [0.33.1] - 2026-12-11
+
 ### Corrigido
 
 - **Pisos de `pyarrow` e `pyyaml` por versão do Python.** O piso `pyarrow>=15.0.0` não tem roda para o Python 3.13 (a primeira é a 18.0.0; para o 3.14, a 22.0.0), e `pyyaml>=6.0` não tem roda para o 3.12 (6.0.1; 6.0.2 para o 3.13 e 6.0.3 para o 3.14): em instalação no piso o `uv` tentava compilar e falhava. O extra `docs` e o grupo `dev` passam a declarar o piso de cada Python com marcadores de ambiente. A suíte (1080 testes) passa nos pisos em 3.12, 3.13 e 3.14.
