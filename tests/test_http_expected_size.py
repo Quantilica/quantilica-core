@@ -10,13 +10,14 @@ import asyncio
 import datetime as dt
 import gzip
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
+from quantilica.core.exceptions import CorruptPayloadError
 from quantilica.core.http import (
     AsyncHttpClient,
     HttpClient,
@@ -29,6 +30,7 @@ from quantilica.core.manifests import (
     etag_implied_size,
     manifest_matches_remote,
 )
+from quantilica.core.retry import RetryError
 
 LINES = [b'2024-01-01;"CONCESSIONARIA";%05d\n' % i for i in range(4000)]
 FULL = b"data;concessionaria;n\n" + b"".join(LINES)
@@ -48,10 +50,21 @@ class Fonte:
     gzip: bool = False
     # Quantos bytes da 1a resposta (sem Range) saem antes do corte; None = tudo.
     cut: int | None = None
+    # Só a 1a resposta é cortada (a fonte "se recupera" depois).
+    cut_first_only: bool = False
     # "limpo": envia o chunk final (0) e fecha; "abrupto": fecha sem terminar.
     end: str = "limpo"
     honor_range: bool = False
+    # A resposta 206 traz Content-Range com o total.
+    content_range: bool = False
+    # Responde com Content-Length (sem chunked).
+    content_length: bool = False
+    # O HEAD não manda ETag (o GET manda).
+    head_sem_etag: bool = False
+    # Chamado com o número do GET, antes de responder (a fonte muda no meio).
+    on_get: Callable[[int], None] | None = None
     gets: list[str | None] = field(default_factory=list)
+    if_ranges: list[str | None] = field(default_factory=list)
     heads: int = 0
 
 
@@ -62,35 +75,67 @@ def _make_handler(fonte: Fonte) -> type[BaseHTTPRequestHandler]:
         def log_message(self, *args: object) -> None:
             pass
 
-        def _headers(self, status: int = 200, extra: dict[str, str] | None = None):
+        def _headers(
+            self,
+            status: int = 200,
+            extra: dict[str, str] | None = None,
+            *,
+            length: int | None = None,
+            head: bool = False,
+        ) -> None:
             self.send_response(status)
-            if fonte.etag:
+            if fonte.etag and not (head and fonte.head_sem_etag):
                 self.send_header("ETag", fonte.etag)
             if fonte.last_modified:
                 self.send_header("Last-Modified", fonte.last_modified)
             if fonte.gzip:
                 self.send_header("Content-Encoding", "gzip")
             self.send_header("Content-Type", "text/csv")
-            self.send_header("Transfer-Encoding", "chunked")
+            if length is not None:
+                self.send_header("Content-Length", str(length))
+            else:
+                self.send_header("Transfer-Encoding", "chunked")
             for key, value in (extra or {}).items():
                 self.send_header(key, value)
             self.end_headers()
 
         def do_HEAD(self) -> None:
             fonte.heads += 1
-            self._headers()
+            length = len(fonte.body) if fonte.content_length else None
+            self._headers(length=length, head=True)
 
         def do_GET(self) -> None:
             rng = self.headers.get("Range")
             fonte.gets.append(rng)
+            fonte.if_ranges.append(self.headers.get("If-Range"))
+            if fonte.on_get is not None:
+                fonte.on_get(len(fonte.gets))
             body = gzip.compress(fonte.body) if fonte.gzip else fonte.body
+            if fonte.content_length:
+                self._headers(length=len(body))
+                self.wfile.write(body)
+                return
+            validator = self.headers.get("If-Range")
+            if validator is not None and validator not in (
+                fonte.etag,
+                fonte.last_modified,
+            ):
+                rng = None  # o arquivo mudou: resposta inteira, como manda o HTTP
             if rng and fonte.honor_range:
                 start = int(rng.removeprefix("bytes=").rstrip("-"))
-                self._headers(206)
+                extra = {}
+                if fonte.content_range:
+                    extra["Content-Range"] = (
+                        f"bytes {start}-{len(body) - 1}/{len(body)}"
+                    )
+                self._headers(206, extra)
                 self._write(body[start:], cut=None)
                 return
+            cut = fonte.cut
+            if fonte.cut_first_only and len(fonte.gets) > 1:
+                cut = None
             self._headers(200)
-            self._write(body, cut=fonte.cut)
+            self._write(body, cut=cut)
 
         def _write(self, body: bytes, *, cut: int | None) -> None:
             sent = body if cut is None else body[:cut]
@@ -156,10 +201,11 @@ def test_corte_com_tamanho_esperado_nao_promove(servidor, tmp_path, is_async, fi
     fonte, url = servidor
     fonte.cut = CUT
     fonte.end = fim
-    with pytest.raises(Exception) as info:  # noqa: PT011 - abrupto vira RetryError
+    esperado = IncompleteDownloadError if fim == "limpo" else RetryError
+    with pytest.raises(esperado) as info:
         _dl(url, tmp_path / "f.csv", is_async=is_async, expected_size=TOTAL)
     if fim == "limpo":
-        assert isinstance(info.value, IncompleteDownloadError)
+        assert info.value.source == "catalog"
         assert f"received {CUT} bytes" in str(info.value)
         assert f"{TOTAL}" in str(info.value)
         assert "catalog" in str(info.value)
@@ -185,13 +231,132 @@ def test_baixou_mais_que_o_catalogo_aceita(servidor, tmp_path):
     assert path.read_bytes() == FULL
 
 
-def test_corte_com_retomada_por_range_completa(servidor, tmp_path):
+def test_corte_so_com_catalogo_recomeca_do_zero_sem_range(servidor, tmp_path):
+    """Sem validador (ETag forte/Last-Modified) não há como provar que são os
+    mesmos bytes: nada de ``Range``, a transferência recomeça."""
     fonte, url = servidor
     fonte.cut = CUT
+    fonte.cut_first_only = True
+    fonte.honor_range = True
+    path = _dl(url, tmp_path / "f.csv", expected_size=TOTAL)
+    assert path.read_bytes() == FULL
+    assert fonte.gets == [None, None]
+
+
+def test_corte_com_etag_forte_retoma_por_range_com_if_range(servidor, tmp_path):
+    fonte, url = servidor
+    fonte.etag = '"opaco-1"'
+    fonte.cut = CUT
+    fonte.cut_first_only = True
     fonte.honor_range = True
     path = _dl(url, tmp_path / "f.csv", expected_size=TOTAL)
     assert path.read_bytes() == FULL
     assert fonte.gets == [None, f"bytes={CUT}-"]
+    assert fonte.if_ranges == [None, '"opaco-1"']
+
+
+def test_corte_com_last_modified_retoma_com_if_range(servidor, tmp_path):
+    fonte, url = servidor
+    fonte.etag = 'W/"fraco"'  # fraco não serve de If-Range
+    fonte.last_modified = "Tue, 01 Dec 2026 10:00:00 GMT"
+    fonte.cut = CUT
+    fonte.cut_first_only = True
+    fonte.honor_range = True
+    path = _dl(url, tmp_path / "f.csv", expected_size=TOTAL)
+    assert path.read_bytes() == FULL
+    assert fonte.if_ranges[1] == "Tue, 01 Dec 2026 10:00:00 GMT"
+
+
+@pytest.mark.parametrize("com_etag", [False, True])
+def test_arquivo_trocado_no_meio_do_download_nao_vira_mistura(
+    servidor, tmp_path, com_etag
+):
+    """A 1a resposta (arquivo antigo) é cortada e a fonte troca o arquivo: o
+    resultado é o novo inteiro, nunca antigo[:N] + novo[N:]."""
+    fonte, url = servidor
+    velho = FULL
+    novo = b"data;concessionaria;n\n" + b"".join(
+        b'2025-02-02;"OUTRA";%05d\n' % i for i in range(5000)
+    )
+    fonte.body = velho
+    fonte.cut = CUT
+    fonte.cut_first_only = True
+    fonte.honor_range = True
+    fonte.etag = '"v1"' if com_etag else None
+
+    def troca(n: int) -> None:
+        if n == 2:
+            fonte.body = novo
+            fonte.etag = '"v2"' if com_etag else None
+
+    fonte.on_get = troca
+    path = _dl(url, tmp_path / "f.csv", expected_size=len(novo))
+    assert path.read_bytes() == novo
+    if com_etag:  # a retomada foi condicional e a fonte respondeu inteiro
+        assert fonte.if_ranges[1] == '"v1"'
+    else:
+        assert fonte.gets == [None, None]
+
+
+def test_catalogo_maior_que_o_real_sem_etag_custa_so_as_tentativas(servidor, tmp_path):
+    """``size`` errado (maior) no catálogo: erro a cada rodada, mas limitado a
+    ``attempts`` corpos, sem ``Range`` (nada se cola)."""
+    fonte, url = servidor
+    fonte.honor_range = True
+    with pytest.raises(IncompleteDownloadError):
+        _dl(url, tmp_path / "f.csv", expected_size=TOTAL + 50)
+    assert fonte.gets == [None, None]  # attempts=2
+    _nada_sobrou(tmp_path)
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_catalogo_velho_menor_nao_desliga_a_guarda_da_quebra_de_linha(
+    servidor, tmp_path, is_async
+):
+    """Corte no meio da linha com ``expected_size`` menor que o recebido: o
+    tamanho "confere" só porque o catálogo está velho, e não prova nada."""
+    fonte, url = servidor
+    fonte.cut = CUT + 7  # no meio de uma linha
+    with pytest.raises(CorruptPayloadError, match="quebra de linha"):
+        _dl(url, tmp_path / "f.csv", is_async=is_async, expected_size=CUT - 100)
+    _nada_sobrou(tmp_path)
+
+
+def test_tamanho_conferido_dispensa_a_quebra_de_linha_final(servidor, tmp_path):
+    fonte, url = servidor
+    fonte.body = FULL[:-1]  # arquivo legítimo sem \n final
+    path = _dl(url, tmp_path / "f.csv", expected_size=len(FULL) - 1)
+    assert path.read_bytes() == FULL[:-1]
+
+
+def test_content_range_do_206_vale_mais_que_o_catalogo(servidor, tmp_path):
+    fonte, url = servidor
+    fonte.etag = '"opaco-1"'
+    fonte.cut = CUT
+    fonte.cut_first_only = True
+    fonte.honor_range = True
+    fonte.content_range = True
+    # catálogo absurdo: o total do Content-Range (da própria resposta) manda
+    path = _dl(url, tmp_path / "f.csv", expected_size=TOTAL * 3)
+    assert path.read_bytes() == FULL
+
+
+def test_content_length_vale_mais_que_o_catalogo_no_download(servidor, tmp_path):
+    fonte, url = servidor
+    fonte.content_length = True
+    path = _dl(url, tmp_path / "f.csv", expected_size=TOTAL * 2)
+    assert path.read_bytes() == FULL
+
+
+def test_head_sem_etag_e_get_com_etag_confere_no_get(servidor, tmp_path):
+    fonte, url = servidor
+    fonte.etag = f'"1793725707.93-{TOTAL}"'
+    fonte.head_sem_etag = True
+    fonte.cut = CUT
+    with pytest.raises(IncompleteDownloadError) as info:
+        _dl(url, tmp_path / "f.csv")
+    assert info.value.source == "etag"
+    _nada_sobrou(tmp_path)
 
 
 def test_tamanho_esperado_cede_ao_do_servidor(servidor, tmp_path):
@@ -247,14 +412,22 @@ def test_local_do_tamanho_do_catalogo_e_fresco(servidor, tmp_path):
     assert fonte.gets == []
 
 
-def test_local_de_outro_tamanho_para_mais_ou_menos_nao_e_fresco(servidor, tmp_path):
-    """A fonte regrava o arquivo: o tamanho muda e o catálogo manda."""
+def test_fonte_regrava_maior_e_o_catalogo_manda(servidor, tmp_path):
     fonte, url = servidor
     fonte.body = FULL + b"2025-01-01;X;1\n"
     _local(tmp_path, TOTAL)
     path = _dl(url, tmp_path / "f.csv", expected_size=len(fonte.body))
     assert path.read_bytes() == fonte.body
     assert len(fonte.gets) == 1
+
+
+def test_local_maior_que_o_catalogo_e_fresco_nas_rodadas_seguintes(servidor, tmp_path):
+    """Catálogo menor que o arquivo real (``size`` desatualizado): não rebaixa."""
+    fonte, url = servidor
+    _local(tmp_path, TOTAL)
+    for _ in range(2):
+        _dl(url, tmp_path / "f.csv", expected_size=TOTAL - 90)
+    assert fonte.gets == []
 
 
 def test_sem_tamanho_esperado_o_local_truncado_segue_fresco(servidor, tmp_path):
@@ -282,6 +455,14 @@ def test_etag_com_tamanho_menor_ou_igual_ao_local_e_fresco(servidor, tmp_path):
     fonte.etag = '"1793725707.93-100"'  # ETag velho/menor: ignora
     _dl(url, tmp_path / "f.csv")
     assert fonte.gets == []
+
+
+def test_etag_fraco_com_tamanho_tambem_conta_no_frescor(servidor, tmp_path):
+    fonte, url = servidor
+    fonte.etag = f'W/"1793725707.93-{TOTAL}"'
+    _local(tmp_path, CUT)
+    path = _dl(url, tmp_path / "f.csv")
+    assert path.read_bytes() == FULL
 
 
 def test_etag_opaco_nao_conta_como_tamanho(servidor, tmp_path):
@@ -347,16 +528,18 @@ def test_sidecar_de_download_truncado_nao_casa_pelo_etag():
     )
 
 
-def test_sidecar_com_tamanho_diferente_do_esperado_nao_casa():
+def test_sidecar_menor_que_o_esperado_nao_casa():
     etag = '"opaco"'
     kw = dict(remote_size=None, remote_modified=None, remote_etag=etag)
     assert manifest_matches_remote(_manifest(10, etag), **kw)
     assert manifest_matches_remote(_manifest(10, etag), expected_size=10, **kw)
     assert not manifest_matches_remote(_manifest(10, etag), expected_size=11, **kw)
+    # catálogo menor que o gravado: o catálogo é que está velho, não casa por ele
+    assert manifest_matches_remote(_manifest(10, etag), expected_size=9, **kw)
     assert manifest_matches_remote(_manifest(10, etag), expected_size=None, **kw)
 
 
-def test_so_sidecar_com_tamanho_esperado_diferente_rebaixa(servidor, tmp_path):
+def test_so_sidecar_com_tamanho_esperado_maior_rebaixa(servidor, tmp_path):
     fonte, url = servidor
     fonte.etag = '"opaco"'
     path = _dl(url, tmp_path / "f.csv", expected_size=TOTAL)
@@ -369,3 +552,41 @@ def test_so_sidecar_com_tamanho_esperado_diferente_rebaixa(servidor, tmp_path):
     fonte.body = FULL + b"2025-01-01;X;1\n"
     _dl(url, tmp_path / "f.csv", expected_size=len(fonte.body))
     assert path.read_bytes() == fonte.body
+
+
+@pytest.mark.parametrize("catalogo", ["menor", "maior"])
+def test_so_sidecar_com_etag_de_tamanho_ignora_o_catalogo_divergente(
+    servidor, tmp_path, catalogo
+):
+    """Produção: bruto removido, ETag ``"<mtime>-<tamanho>"`` igual ao gravado e um
+    ``size`` do catálogo que diverge do real. O ETag manda; duas rodadas, 0 GET."""
+    fonte, url = servidor
+    fonte.etag = f'"1793725707.93-{TOTAL}"'
+    path = _dl(url, tmp_path / "f.csv")
+    path.unlink()
+    fonte.gets.clear()
+    esperado = TOTAL - 40 if catalogo == "menor" else TOTAL + 40
+    for _ in range(2):
+        _dl(url, tmp_path / "f.csv", expected_size=esperado)
+    assert fonte.gets == []
+    assert not path.exists()
+
+
+def test_so_sidecar_sem_etag_de_tamanho_catalogo_menor_duas_rodadas(servidor, tmp_path):
+    fonte, url = servidor
+    fonte.etag = '"opaco"'
+    path = _dl(url, tmp_path / "f.csv")
+    path.unlink()
+    fonte.gets.clear()
+    for _ in range(2):
+        _dl(url, tmp_path / "f.csv", expected_size=TOTAL - 40)
+    assert fonte.gets == []
+
+
+def test_com_bruto_e_etag_de_tamanho_ignora_o_catalogo_divergente(servidor, tmp_path):
+    fonte, url = servidor
+    fonte.etag = f'"1793725707.93-{TOTAL}"'
+    _local(tmp_path, TOTAL)
+    for esperado in (TOTAL - 40, TOTAL + 40, TOTAL - 40, TOTAL + 40):
+        _dl(url, tmp_path / "f.csv", expected_size=esperado)
+    assert fonte.gets == []

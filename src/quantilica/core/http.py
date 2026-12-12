@@ -230,7 +230,12 @@ class IncompleteDownloadError(StorageError):
     the form ``"<mtime>-<size>"`` or by the caller (``expected_size``, e.g. the
     size a catalog lists for the resource). The temporary file is never
     promoted and no manifest is written.
+
+    ``source`` says where the expected size came from: ``"content-range"``,
+    ``"etag"`` or ``"catalog"`` (the caller's ``expected_size``).
     """
+
+    source: str | None = None
 
 
 _CONTENT_RANGE_TOTAL_RE = re.compile(r"^\s*bytes\s+(?:\d+-\d+|\*)/(\d+)\s*$", re.I)
@@ -279,6 +284,18 @@ def _is_incomplete(
         )
         return False
     return True
+
+
+_HEURISTIC_SOURCES = ("etag", "catalog")
+"""Implied-size sources that are heuristics (the ETag or the catalog may be stale)."""
+
+
+def _if_range_validator(headers: Mapping[str, str]) -> str | None:
+    """Validator for ``If-Range``: a strong ``ETag``, else ``Last-Modified``."""
+    etag = (headers.get("ETag") or "").strip()
+    if etag and not etag.startswith("W/"):
+        return etag
+    return (headers.get("Last-Modified") or "").strip() or None
 
 
 DEFAULT_RETRY_EXCEPTIONS = (
@@ -1268,13 +1285,18 @@ class HttpClient:
                 only when the response implies none by itself (no
                 ``Content-Length``, ``Content-Range`` total or size-bearing
                 ``ETag``; a content-encoded body implies none either). Then:
-                a local file of a different size (or a sidecar whose
-                ``size_bytes`` differs) is not fresh, and a download that ends
-                with fewer bytes than ``expected_size`` is retried and, once
-                the attempts run out, raises :class:`IncompleteDownloadError`
-                without promoting the file or writing the manifest (a download
-                with more bytes is accepted: the catalog may be stale). ``None``
-                (default) or a non-positive value leaves the behavior as before.
+                a local file smaller than ``expected_size`` (or a sidecar whose
+                ``size_bytes`` is) is not fresh, and a download that ends
+                with fewer bytes than ``expected_size`` is restarted from zero
+                (a resume only goes through ``If-Range``) and, once the
+                attempts run out, raises :class:`IncompleteDownloadError`
+                without promoting the file or writing the manifest. Larger is
+                accepted both ways: the catalog may be stale, and holding it
+                against the file would download the same bytes at every run.
+                A ``size`` wrong in the catalog, larger than the real file, is
+                therefore an error at every run until the catalog is fixed.
+                ``None`` (default) or a non-positive value leaves the behavior
+                as before.
 
         Returns:
             Path: The path to the downloaded file.
@@ -1343,6 +1365,12 @@ class HttpClient:
             resumes = 0
             total = 0
             size_verified = False
+            # Validator of the response that began the partial file, and whether
+            # the last failure was a size heuristic (ETag/catalog) calling it
+            # incomplete: a resume then only goes through ``If-Range``, so a
+            # file replaced meanwhile is never glued to the old bytes.
+            partial_validator: str | None = None
+            heuristic_incomplete = False
             try:
                 while True:
                     start_downloaded = downloaded
@@ -1350,6 +1378,8 @@ class HttpClient:
                     req_headers = dict(headers or {})
                     if downloaded:
                         req_headers["Range"] = f"bytes={downloaded}-"
+                        if heuristic_incomplete and partial_validator is not None:
+                            req_headers["If-Range"] = partial_validator
                     if progress is not None:
                         progress(downloaded, downloaded)
                     try:
@@ -1413,6 +1443,10 @@ class HttpClient:
                                 downloaded = 0
                                 restarted = True
                                 digest = hashlib.sha256()
+                            if mode == "wb":
+                                partial_validator = _if_range_validator(
+                                    response.headers
+                                )
                             try:
                                 with open(temp_path, mode) as stream:
                                     for chunk in response.iter_bytes(
@@ -1457,11 +1491,19 @@ class HttpClient:
                                 if implied is not None and _is_incomplete(
                                     implied, downloaded, self.logger
                                 ):
-                                    raise IncompleteDownloadError(
+                                    incomplete = IncompleteDownloadError(
                                         f"Incomplete download for {target.name}: "
                                         f"received {downloaded} bytes, "
                                         f"{implied[1]} implies {implied[0]}"
                                     )
+                                    incomplete.source = implied[1]
+                                    raise incomplete
+                                if implied is not None and downloaded != implied[0]:
+                                    # Accepted only because a heuristic (ETag or
+                                    # catalog) was smaller than the body: the size
+                                    # check proves nothing, keep the final-newline
+                                    # guard.
+                                    size_verified = False
                             except OSError as exc:
                                 raise StorageError(
                                     f"Could not stream download to {target}"
@@ -1484,6 +1526,20 @@ class HttpClient:
                         last_error = exc
                     except (*DEFAULT_RETRY_EXCEPTIONS, IncompleteDownloadError) as exc:
                         last_error = exc
+                        heuristic_incomplete = (
+                            isinstance(exc, IncompleteDownloadError)
+                            and exc.source in _HEURISTIC_SOURCES
+                        )
+                        if heuristic_incomplete and partial_validator is None:
+                            # Nothing to prove the next bytes are the same file:
+                            # start over rather than gluing two versions.
+                            self.logger.debug(
+                                f"No validator to resume {target.name}; restarting"
+                            )
+                            downloaded = 0
+                            restarted = True
+                            digest = hashlib.sha256()
+                            heuristic_incomplete = False
                     else:
                         succeeded = True
                         break
@@ -2444,6 +2500,12 @@ class AsyncHttpClient:
             resumes = 0
             total = 0
             size_verified = False
+            # Validator of the response that began the partial file, and whether
+            # the last failure was a size heuristic (ETag/catalog) calling it
+            # incomplete: a resume then only goes through ``If-Range``, so a
+            # file replaced meanwhile is never glued to the old bytes.
+            partial_validator: str | None = None
+            heuristic_incomplete = False
             try:
                 while True:
                     start_downloaded = downloaded
@@ -2451,6 +2513,8 @@ class AsyncHttpClient:
                     req_headers = dict(headers or {})
                     if downloaded:
                         req_headers["Range"] = f"bytes={downloaded}-"
+                        if heuristic_incomplete and partial_validator is not None:
+                            req_headers["If-Range"] = partial_validator
                     if progress is not None:
                         progress(downloaded, downloaded)
                     try:
@@ -2492,6 +2556,10 @@ class AsyncHttpClient:
                                 downloaded = 0
                                 restarted = True
                                 digest = hashlib.sha256()
+                            if mode == "wb":
+                                partial_validator = _if_range_validator(
+                                    response.headers
+                                )
                             try:
                                 with open(temp_path, mode) as stream:
                                     async for chunk in response.aiter_bytes(
@@ -2509,11 +2577,19 @@ class AsyncHttpClient:
                                 if implied is not None and _is_incomplete(
                                     implied, downloaded, self.logger
                                 ):
-                                    raise IncompleteDownloadError(
+                                    incomplete = IncompleteDownloadError(
                                         f"Incomplete download for {target.name}: "
                                         f"received {downloaded} bytes, "
                                         f"{implied[1]} implies {implied[0]}"
                                     )
+                                    incomplete.source = implied[1]
+                                    raise incomplete
+                                if implied is not None and downloaded != implied[0]:
+                                    # Accepted only because a heuristic (ETag or
+                                    # catalog) was smaller than the body: the size
+                                    # check proves nothing, keep the final-newline
+                                    # guard.
+                                    size_verified = False
                             except OSError as exc:
                                 raise StorageError(
                                     f"Could not stream download to {target}"
@@ -2535,6 +2611,20 @@ class AsyncHttpClient:
                         last_error = exc
                     except (*DEFAULT_RETRY_EXCEPTIONS, IncompleteDownloadError) as exc:
                         last_error = exc
+                        heuristic_incomplete = (
+                            isinstance(exc, IncompleteDownloadError)
+                            and exc.source in _HEURISTIC_SOURCES
+                        )
+                        if heuristic_incomplete and partial_validator is None:
+                            # Nothing to prove the next bytes are the same file:
+                            # start over rather than gluing two versions.
+                            self.logger.debug(
+                                f"No validator to resume {target.name}; restarting"
+                            )
+                            downloaded = 0
+                            restarted = True
+                            digest = hashlib.sha256()
+                            heuristic_incomplete = False
                     else:
                         succeeded = True
                         break
@@ -2923,8 +3013,13 @@ def _is_up_to_date_via_manifest(
         remote_modified=_parse_http_datetime(response.headers.get("Last-Modified")),
         remote_etag=response.headers.get("ETag"),
         check_size=check_size,
-        # The server's own Content-Length wins over what the caller knows.
-        expected_size=expected_size if remote_size is None else None,
+        # What the server says about the size (``Content-Length``, then a sized
+        # ``ETag``) wins over what the caller knows.
+        expected_size=(
+            _catalog_size_if_unstated(response.headers, expected_size)
+            if remote_size is None
+            else None
+        ),
     )
 
 
@@ -2980,8 +3075,9 @@ def is_remote_more_recent(
     ``"<mtime>-<size>"`` (a smaller local file means stale: it is a truncated
     or outdated copy) and, when the response states no size at all (a chunked
     or content-encoded body), ``expected_size`` (the size the caller knows,
-    e.g. from a catalog: any difference means stale). Without any of them
-    only ``Last-Modified`` decides, as before.
+    e.g. from a catalog: a smaller local file means stale). A larger local
+    file is never stale by an ``ETag`` or catalog size, which may be outdated.
+    Without any of them only ``Last-Modified`` decides, as before.
 
     When the local file was deleted (ephemeral retention) but the
     ``<file>.manifest.json`` sidecar survives, freshness is judged against
@@ -3037,23 +3133,47 @@ def is_remote_more_recent(
         return True
 
 
+def _etag_size_for_freshness(headers: Mapping[str, str]) -> int | None:
+    """Size a sized ``ETag`` states, unless the body is content-encoded.
+
+    ``Content-Range`` is deliberately not read: a freshness probe is not a
+    ranged request, and a ``Content-Range`` on it must not hide the ``ETag``.
+    """
+    encoding = (headers.get("Content-Encoding") or "").strip().lower()
+    if encoding and encoding != "identity":
+        return None
+    return etag_implied_size(headers.get("ETag"))
+
+
+def _catalog_size_if_unstated(
+    headers: Mapping[str, str], expected_size: int | None
+) -> int | None:
+    """``expected_size`` if the response states no size of its own, else ``None``.
+
+    Same precedence as :func:`_implied_total`: ``Content-Length``, then a sized
+    ``ETag``, then the caller's size.
+    """
+    if expected_size is None or expected_size <= 0 or headers.get("Content-Length"):
+        return None
+    return None if _etag_size_for_freshness(headers) is not None else expected_size
+
+
 def _size_says_stale(
     headers: Mapping[str, str], local_size: int, expected_size: int | None
 ) -> bool:
     """Whether a size the response (or the caller) states says the local file is stale.
 
-    Only used when ``Content-Length`` is absent. ``Content-Range`` is not
-    consulted here: a freshness probe is not a ranged request.
+    Only used when ``Content-Length`` is absent. A local file is stale when it is
+    **smaller** than the size a sized ``ETag`` states or, when the response
+    states none, than ``expected_size``: exactly the files the download check
+    would reject as incomplete. A larger local file is never stale by size: the
+    ``ETag`` or the catalog may be outdated, and treating it as stale would
+    download the same bytes at every run.
     """
-    implied = _implied_total(headers, expected_size)
-    if implied is None:
-        return False
-    total, source = implied
-    if source == "catalog":
-        return local_size != total
-    if source == "etag":
-        return local_size < total
-    return False
+    total = _etag_size_for_freshness(headers)
+    if total is None:
+        total = _catalog_size_if_unstated(headers, expected_size)
+    return total is not None and local_size < total
 
 
 _is_remote_more_recent = is_remote_more_recent

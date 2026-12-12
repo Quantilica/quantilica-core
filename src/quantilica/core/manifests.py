@@ -467,9 +467,11 @@ def manifest_matches_remote(
     missing piece of evidence answers ``False`` (the caller downloads).
 
     - A recorded download that is smaller than the size its own ``ETag``
-      carries (``"<mtime>-<size>"``), or different from ``expected_size`` (the
+      carries (``"<mtime>-<size>"``), or smaller than ``expected_size`` (the
       size the caller knows the remote has), was incomplete or is outdated:
-      never a match, whatever the ``ETag`` or the dates say.
+      never a match, whatever the ``ETag`` or the dates say. A larger one is
+      not held against it: the caller's size may be stale, and doing so would
+      download the same bytes at every run.
     - A remote ``ETag`` equal to the recorded one is a strong match.
     - Otherwise the remote modification date is required, and it must not be
       newer than the recorded one (``source_meta.last_modified``, falling
@@ -485,12 +487,12 @@ def manifest_matches_remote(
         check_size: Whether the size must match (``remote_size`` known).
         expected_size: Size the caller knows the remote resource has (e.g. from
             a catalog), when the remote does not state it. A recorded
-            ``size_bytes`` that differs is not a match.
+            ``size_bytes`` smaller than it is not a match.
     """
     source_meta = manifest.source_meta
 
     if expected_size is not None and expected_size > 0:
-        if manifest.size_bytes != expected_size:
+        if manifest.size_bytes < expected_size:
             return False
     if source_meta is not None:
         recorded_total = etag_implied_size(source_meta.etag)
