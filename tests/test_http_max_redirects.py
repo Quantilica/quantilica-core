@@ -151,3 +151,75 @@ def test_head_or_get_fallback_stops_at_the_policy_limit():
     )
     with pytest.raises(httpx2.TooManyRedirects):
         client.head_or_get(_url(3))
+
+
+def test_host_policy_default_is_the_httpx_default_of_20():
+    assert HostPolicy().max_redirects == 20
+    chain = Chain()
+    client = _client(chain, policy=HostPolicy(min_interval=0.0))
+    assert client.get_text(_url(20)) == "ok"
+    with pytest.raises(TooManyRedirects, match=r"limit: 20\)"):
+        client.get_text(_url(21))
+
+
+# --- cookies: the sibling clients share the jar of the persistent one ---------
+
+
+API = "api.example.com"
+WWW = "www.example.com"
+
+
+def _cookie_server(seen: dict[str, str | None]):
+    """``/login`` sets a cookie for the whole domain and redirects to ``/home``."""
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen[f"{request.url.host}{request.url.path}"] = request.headers.get("cookie")
+        if request.url.path == "/login":
+            return httpx2.Response(
+                302,
+                headers={
+                    "Location": "/home",
+                    "Set-Cookie": "SID=abc; Domain=example.com; Path=/",
+                },
+            )
+        return httpx2.Response(200, text="ok")
+
+    return handler
+
+
+def _cookie_client(seen: dict[str, str | None]) -> HttpClient:
+    # Only API has a policy with another limit, so it gets a sibling client.
+    return HttpClient(
+        transport=httpx2.MockTransport(_cookie_server(seen)),
+        host_policies={API: _policy(5)},
+        attempts=1,
+    )
+
+
+def test_persistent_cookie_from_a_host_without_policy_reaches_the_host_with_one():
+    seen: dict[str, str | None] = {}
+    with _cookie_client(seen) as client:
+        client.get_text(f"https://{WWW}/login")
+        assert client._limit_clients == {}
+        client.get_text(f"https://{API}/data")
+        assert client._limit_clients  # the policy host did use a sibling
+    assert seen[f"{API}/data"] == "SID=abc"
+
+
+def test_persistent_cookie_from_a_host_with_policy_reaches_the_host_without_one():
+    seen: dict[str, str | None] = {}
+    with _cookie_client(seen) as client:
+        # the cookie is set at a hop in the middle of the redirect (/login -> /home)
+        client.get_text(f"https://{API}/login")
+        assert client._limit_clients
+        client.get_text(f"https://{WWW}/data")
+    assert seen[f"{API}/home"] == "SID=abc"
+    assert seen[f"{WWW}/data"] == "SID=abc"
+
+
+def test_sibling_client_adopts_the_jar_of_the_persistent_client():
+    with _cookie_client({}) as client:
+        client.get_text(f"https://{API}/home")
+        (sibling,) = client._limit_clients.values()
+        assert client._client is not None
+        assert sibling.cookies.jar is client._client.cookies.jar

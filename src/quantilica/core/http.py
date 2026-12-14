@@ -19,6 +19,7 @@ import threading
 import time
 from collections.abc import AsyncGenerator, Callable, Mapping
 from dataclasses import dataclass
+from http.cookiejar import CookieJar
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -182,7 +183,8 @@ class HostPolicy:
     status-based signal. ``stream()`` never inspects the body.
 
     ``max_redirects`` is the most redirects one request to the host follows
-    (``httpx2``'s own limit, 20, for a host without a policy); one more raises
+    (default 20, ``httpx2``'s own limit, which a host without a policy also
+    gets); one more raises
     :class:`~quantilica.core.exceptions.TooManyRedirects` from ``request()``
     (``stream()`` lets ``httpx2.TooManyRedirects`` through). The synchronous
     :class:`HttpClient` applies it; :class:`AsyncHttpClient` does not read host
@@ -204,7 +206,7 @@ class HostPolicy:
     min_interval: float = 1.0
     max_concurrency: int = 4
     deadline: float | None = None
-    max_redirects: int = 10
+    max_redirects: int = _DEFAULT_MAX_REDIRECTS
     retry_on_tls_eof: bool = True
     burst: int = 1
     backoff_base: float | None = None
@@ -738,7 +740,10 @@ class HttpClient:
         return _DEFAULT_MAX_REDIRECTS if policy is None else policy.max_redirects
 
     def _build_client(
-        self, max_redirects: int = _DEFAULT_MAX_REDIRECTS
+        self,
+        max_redirects: int = _DEFAULT_MAX_REDIRECTS,
+        *,
+        cookies: httpx2.Cookies | CookieJar | None = None,
     ) -> httpx2.Client:
         return httpx2.Client(
             timeout=self.timeout,
@@ -747,7 +752,7 @@ class HttpClient:
             headers=self.headers,
             verify=self.verify,
             transport=self.transport,
-            cookies=self.cookies,
+            cookies=self.cookies if cookies is None else cookies,
             limits=self.limits,
             http2=self.http2,
         )
@@ -756,8 +761,12 @@ class HttpClient:
         """The persistent client, or a sibling with the redirect limit of ``url``.
 
         ``httpx2`` fixes the redirect limit per client, so a host whose policy
-        asks for another limit gets its own client (built once, same cookies,
-        limits and TLS settings), closed with the persistent one.
+        asks for another limit gets its own client (built once, same limits and
+        TLS settings), closed with the persistent one. The sibling uses the
+        *same cookie jar* as the persistent client (``httpx2.Cookies`` copies a
+        ``Cookies`` it is given but adopts a bare ``CookieJar``), so a cookie set
+        by a host with a policy reaches the hosts without one and vice versa,
+        redirect hops included.
         """
         client = self._client
         assert client is not None
@@ -767,7 +776,9 @@ class HttpClient:
         with self._lock:
             sibling = self._limit_clients.get(limit)
             if sibling is None:
-                sibling = self._limit_clients[limit] = self._build_client(limit)
+                sibling = self._limit_clients[limit] = self._build_client(
+                    limit, cookies=client.cookies.jar
+                )
         return sibling
 
     def _get_client(self, url: str | None = None) -> tuple[httpx2.Client, bool]:
@@ -789,7 +800,8 @@ class HttpClient:
         self.close()
 
     def close(self) -> None:
-        siblings, self._limit_clients = list(self._limit_clients.values()), {}
+        with self._lock:
+            siblings, self._limit_clients = list(self._limit_clients.values()), {}
         try:
             for sibling in siblings:
                 sibling.close()
