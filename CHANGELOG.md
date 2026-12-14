@@ -7,6 +7,13 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Adicionado
+
+- `quantilica.core.lake_profile.period_from_path` e `profile_from_lake` entendem mais dois formatos de partição de período, para os datasets do lake que não usam só `ano=`/`mes=1..12`:
+  - `periodo=AAAA` (quatro dígitos) vale exatamente como `ano=AAAA`. Com `ano=` no mesmo caminho vale o `ano=`. Qualquer outro valor de `periodo=` (por exemplo o balde acumulado `periodo=ate-2017`) não é um período: levanta `ValueError` ("partição periodo=ate-2017 não é um período ..."), e o dataset fica sem perfil em vez de o balde ser mapeado para um ano que não é a cobertura dele.
+  - `mes=0` é o marcador de arquivo anual: `ano=2019/mes=0` vale `ano=2019`. Num dataset que tem `mes=0` em algum ano (anual até certo ponto, mensal depois), o perfil é `"anual"` e os anos com `mes=1..12` entram com as linhas e os nulos dos meses somados no ano, sem erro de granularidade mista. Sem nenhum `mes=0`, a granularidade mista segue sendo erro, e `mes` fora de 0-12 também. O formato e a versão do documento de perfil não mudam.
+- `quantilica.core.docs.schema_from_lake` segue as mesmas regras: `periodo=AAAA` conta como ano e, com `mes=0` no dataset, `periodo_inicio`/`periodo_fim` das colunas ficam todos em ano.
+
 ## [0.34.1] - 2026-12-14
 
 ### Corrigido

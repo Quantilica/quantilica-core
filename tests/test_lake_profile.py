@@ -813,3 +813,187 @@ def test_mensal_por_membro_coluna_fora_do_esquema_e_erro(
     )
     with pytest.raises(ValueError, match="fantasma"):
         profile_from_lake(tmp_path, "alfa", "d")
+
+
+# --- periodo=AAAA, periodo=ate-AAAA e mes=0 ------------------------------------
+
+
+def test_period_from_path_periodo_ano_puro() -> None:
+    assert period_from_path("periodo=2014/x.parquet") == ("2014", "anual")
+    assert period_from_path("periodo=2014/uf=SP/x.parquet") == ("2014", "anual")
+    assert period_from_path("periodo=2014/mes=3/x.parquet") == ("2014-03", "mensal")
+    # com ano= e periodo= no mesmo caminho vale o ano=
+    assert period_from_path("ano=2020/periodo=2014/x.parquet") == ("2020", "anual")
+    assert period_from_path("periodo=2014/competencia=201501/x.parquet") == (
+        "2014",
+        "anual",
+    )
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "periodo=ate-2017/x.parquet",
+        "periodo=ate-2017/uf=SP/x.parquet",
+        "periodo=/x.parquet",
+        "periodo=14/x.parquet",
+        "periodo=201401/x.parquet",
+        "periodo=+014/x.parquet",
+        "periodo=2014-2016/x.parquet",
+        "periodo=２０１４/x.parquet",
+    ],
+)
+def test_period_from_path_periodo_que_nao_e_ano_e_erro(rel: str) -> None:
+    with pytest.raises(ValueError, match="não é um período"):
+        period_from_path(rel)
+
+
+@pytest.mark.parametrize("mes", ["0", "00"])
+def test_period_from_path_mes_zero_e_ano_inteiro(mes: str) -> None:
+    assert period_from_path(f"ano=2019/mes={mes}/x.parquet") == ("2019", "anual")
+    assert period_from_path(f"periodo=2019/mes={mes}/x.parquet") == ("2019", "anual")
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "ano=2019/mes=13/x.parquet",
+        "ano=2019/mes=-1/x.parquet",
+        "ano=2019/mes=a/x.parquet",
+        "ano=2019/mes=/x.parquet",
+        "ano=2019/mes=0/dia=1/x.parquet",
+        "ano=2019/mes=0/semestre=1/x.parquet",
+        "ano=2019/mes=0/trimestre=1/x.parquet",
+    ],
+)
+def test_period_from_path_mes_fora_de_0_a_12_ou_combinado_e_erro(rel: str) -> None:
+    with pytest.raises(ValueError):
+        period_from_path(rel)
+
+
+def test_perfil_periodo_ano_puro_igual_a_ano(tmp_path: Path) -> None:
+    com_periodo = tmp_path / "alfa" / "p"
+    com_ano = tmp_path / "alfa" / "a"
+    for base, chave in ((com_periodo, "periodo"), (com_ano, "ano")):
+        write(base, f"{chave}=2014/p.parquet", {"v": [1, None]})
+        write(base, f"{chave}=2015/p.parquet", {"v": [1, 2, 3], "w": [1, 1, 1]})
+    p = profile_from_lake(tmp_path, "alfa", "p")
+    a = profile_from_lake(tmp_path, "alfa", "a")
+    assert p.perfil == a.perfil
+    assert p.perfil["granularidade"] == "anual"
+    assert p.perfil["periodos"] == ["2014", "2015"]
+    assert p.perfil["linhas"] == [2, 3]
+    assert "periodo" not in p.perfil["colunas"]  # chave de partição fora do perfil
+    assert p.colunas == a.colunas
+
+
+def test_perfil_periodo_ate_fica_sem_perfil_com_motivo(tmp_path: Path) -> None:
+    base = tmp_path / "alfa" / "investidores"
+    write(base, "periodo=ate-2017/p.parquet", {"v": [1]})
+    write(base, "periodo=2018/p.parquet", {"v": [1]})
+    write(base, "periodo=2019/p.parquet", {"v": [1]})
+    with pytest.raises(ValueError, match=r"periodo=ate-2017 não é um período"):
+        profile_from_lake(tmp_path, "alfa", "investidores")
+
+
+def test_schema_from_lake_ignora_periodo_ate(tmp_path: Path) -> None:
+    base = tmp_path / "alfa" / "investidores"
+    write(base, "periodo=ate-2017/p.parquet", {"v": [1]})
+    write(base, "periodo=2018/p.parquet", {"v": [1]})
+    schema = schema_from_lake(tmp_path, "alfa", "investidores")
+    (col,) = schema["colunas"]
+    assert (col["periodo_inicio"], col["periodo_fim"]) == ("2018", "2018")
+
+
+def test_perfil_so_mes_zero_e_anual(tmp_path: Path) -> None:
+    base = tmp_path / "alfa" / "d"
+    write(base, "ano=2019/mes=0/p.parquet", {"v": [1, None]})
+    write(base, "ano=2020/mes=0/p.parquet", {"v": [1, 2, 3]})
+    res = profile_from_lake(tmp_path, "alfa", "d")
+    assert res.perfil["granularidade"] == "anual"
+    assert res.perfil["periodos"] == ["2019", "2020"]
+    assert res.perfil["linhas"] == [2, 3]
+    assert res.perfil["colunas"]["v"]["nulos"] == [1, 0]
+    assert "mes" not in res.perfil["colunas"]
+
+
+def test_perfil_misto_mes_zero_e_meses_vira_anual(tmp_path: Path) -> None:
+    base = tmp_path / "alfa" / "d"
+    write(base, "ano=2020/mes=0/p.parquet", {"v": [1, None], "w": [1, 1]})
+    write(base, "ano=2021/mes=1/p.parquet", {"v": [1, 2], "w": [None, 1], "x": [1, 1]})
+    write(base, "ano=2021/mes=2/p.parquet", {"v": [None], "w": [1], "x": [None]})
+    write(base, "ano=2021/mes=12/uf=SP/p.parquet", {"v": [3, 4], "w": [1, 1]})
+    res = profile_from_lake(tmp_path, "alfa", "d")
+    p = res.perfil
+    assert p["granularidade"] == "anual"
+    assert p["periodos"] == ["2020", "2021"]
+    assert p["linhas"] == [2, 5]  # 2021: soma dos meses
+    assert p["colunas"]["v"]["nulos"] == [1, 1]
+    assert p["colunas"]["w"]["nulos"] == [0, 1]
+    # x não existe em 2020; em 2021 falta no mes=12 (2 linhas nulas) e tem 1 nulo
+    assert p["colunas"]["x"]["nulos"] == [None, 3]
+    assert [c["periodo_inicio"] for c in res.colunas if c["nome"] == "x"] == ["2021"]
+    assert res.perfil_sha256 == perfil_sha256(p)
+
+
+def test_perfil_misto_mes_zero_depois_meses_em_varios_anos(tmp_path: Path) -> None:
+    base = tmp_path / "alfa" / "d"
+    for ano in (2019, 2020):
+        write(base, f"ano={ano}/mes=0/p.parquet", {"v": [1, 2]})
+    for mes in range(1, 13):
+        write(base, f"ano=2021/mes={mes:02d}/p.parquet", {"v": [1]})
+    res = profile_from_lake(tmp_path, "alfa", "d")
+    assert res.perfil["periodos"] == ["2019", "2020", "2021"]
+    assert res.perfil["linhas"] == [2, 2, 12]
+
+
+def test_schema_from_lake_mes_zero_periodos_na_mesma_granularidade(
+    tmp_path: Path,
+) -> None:
+    base = tmp_path / "alfa" / "d"
+    write(base, "ano=2020/mes=0/p.parquet", {"v": [1]})
+    write(base, "ano=2021/mes=3/p.parquet", {"v": [1]})
+    schema = schema_from_lake(tmp_path, "alfa", "d")
+    (col,) = schema["colunas"]
+    assert (col["periodo_inicio"], col["periodo_fim"]) == ("2020", "2021")
+
+
+def test_mensal_sem_mes_zero_continua_sem_mudanca(tmp_path: Path) -> None:
+    base = tmp_path / "alfa" / "d"
+    write(base, "ano=2021/mes=1/p.parquet", {"v": [1]})
+    write(base, "ano=2021/mes=2/p.parquet", {"v": [1, 2]})
+    res = profile_from_lake(tmp_path, "alfa", "d")
+    assert res.perfil["granularidade"] == "mensal"
+    assert res.perfil["periodos"] == ["2021-01", "2021-02"]
+    schema = schema_from_lake(tmp_path, "alfa", "d")
+    assert schema["colunas"][0]["periodo_fim"] == "2021-02"
+
+
+def test_anual_e_mensal_sem_mes_zero_segue_misto(tmp_path: Path) -> None:
+    base = tmp_path / "alfa" / "d"
+    write(base, "ano=2020/p.parquet", {"v": [1]})
+    write(base, "ano=2021/mes=1/p.parquet", {"v": [1]})
+    with pytest.raises(ValueError, match="mista"):
+        profile_from_lake(tmp_path, "alfa", "d")
+
+
+def test_mes_zero_com_semestral_e_misto(tmp_path: Path) -> None:
+    base = tmp_path / "alfa" / "d"
+    write(base, "ano=2020/mes=0/p.parquet", {"v": [1]})
+    write(base, "ano=2021/semestre=1/p.parquet", {"v": [1]})
+    with pytest.raises(ValueError, match="mista"):
+        profile_from_lake(tmp_path, "alfa", "d")
+
+
+def test_mes_fora_de_0_a_12_no_perfil_e_erro(tmp_path: Path) -> None:
+    base = tmp_path / "alfa" / "d"
+    write(base, "ano=2020/mes=0/p.parquet", {"v": [1]})
+    write(base, "ano=2021/mes=13/p.parquet", {"v": [1]})
+    with pytest.raises(ValueError, match="mes fora de 1-12"):
+        profile_from_lake(tmp_path, "alfa", "d")
+
+
+def test_dataset_sem_particao_de_periodo_mensagem(tmp_path: Path) -> None:
+    write(tmp_path / "alfa" / "d", "unico.parquet", {"v": [1]})
+    with pytest.raises(DatasetSemPeriodoError, match="dataset sem partição ano="):
+        profile_from_lake(tmp_path, "alfa", "d")

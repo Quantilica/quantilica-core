@@ -15,13 +15,21 @@ Regras de cálculo
 - **Período** vem do caminho Hive, nunca do rodapé: ``ano=2005/mes=08`` vira
   ``"2005-08"`` (granularidade ``"mensal"``); só ``ano=2005`` vira ``"2005"``
   (``"anual"``); ``competencia=200508`` (sem ``ano=``) também vira
-  ``"2005-08"``. Cinco granularidades (:data:`GRANULARIDADES`): ``anual``
+  ``"2005-08"``. ``periodo=2014`` (ano puro, sem ``ano=``) vale como ``ano=2014``;
+  qualquer outro valor de ``periodo=`` (por exemplo o balde acumulado
+  ``periodo=ate-2017``) não é um período: o dataset fica sem perfil, com
+  ``ValueError``, em vez de mentir sobre a cobertura. Cinco granularidades
+  (:data:`GRANULARIDADES`): ``anual``
   (``AAAA``), ``semestral`` (``ano=`` + ``semestre=1-2``, ``AAAA-S1``),
   ``trimestral`` (``ano=`` + ``trimestre=1-4``, ``AAAA-T1``), ``mensal``
   (``AAAA-MM``) e ``diaria`` (``ano=`` + ``mes=`` + ``dia=``, ``AAAA-MM-DD``);
-  ver :func:`period_from_path`. ``mes=8`` e ``mes=08`` são o mesmo mês. O dataset
-  tem uma granularidade só: misturar arquivos de granularidades diferentes (por
-  exemplo com e sem ``mes``) levanta ``ValueError``. Dataset cujos arquivos
+  ver :func:`period_from_path`. ``mes=8`` e ``mes=08`` são o mesmo mês.
+  ``mes=0`` é o marcador de arquivo anual (``ano=2019/mes=0`` vale ``ano=2019``):
+  num dataset que tem ``mes=0`` em algum ano, os anos com ``mes=1..12`` entram
+  como anuais também, com as linhas e os nulos dos meses somados no ano, e o
+  perfil inteiro é ``"anual"``. Sem nenhum ``mes=0``, o dataset tem uma
+  granularidade só: misturar arquivos de granularidades diferentes (por exemplo
+  com e sem ``mes``) levanta ``ValueError``. Dataset cujos arquivos
   não têm ``ano=`` (nem ``competencia=``) levanta uma vez só
   :class:`DatasetSemPeriodoError` (um ``ValueError``), em vez de acusar arquivo
   por arquivo.
@@ -120,6 +128,7 @@ EXCLUDED_COLUMNS = ("ano", "mes", "uf", "_origem")
 _HIVE_PART = re.compile(r"([^=/]+)=(.*)\Z", re.DOTALL)  # o \n final fica no valor
 _COMPETENCIA = re.compile(r"([0-9]{4})([0-9]{2})")
 _INTEIRO = re.compile(r"[0-9]+")
+_ANO_PURO = re.compile(r"[0-9]{4}")
 _SUBPERIOD_KEYS = ("semestre", "trimestre", "mes", "dia")
 GRANULARIDADES = ("anual", "semestral", "trimestral", "mensal", "diaria")
 META_MEMBER_COLUMNS = "quantilica.member_columns"
@@ -175,6 +184,14 @@ def perfil_sha256(perfil: Mapping[str, Any]) -> str:
     return hashlib.sha256(canonical_json(perfil).encode("utf-8")).hexdigest()
 
 
+def _is_mes_zero(keys: Mapping[str, str]) -> bool:
+    """``mes=0`` (ou ``mes=00``): o marcador de arquivo anual."""
+    valor = keys.get("mes")
+    return (
+        valor is not None and _INTEIRO.fullmatch(valor) is not None and int(valor) == 0
+    )
+
+
 def _int_key(keys: Mapping[str, str], name: str, rel: Path | str) -> int:
     """Valor inteiro de uma chave Hive: só dígitos ASCII (nada de ``+3``, ``1_1``)."""
     valor = keys[name]
@@ -183,31 +200,47 @@ def _int_key(keys: Mapping[str, str], name: str, rel: Path | str) -> int:
     return int(valor)
 
 
+def _hive_keys(rel: Path | str) -> dict[str, str]:
+    """Chaves ``chave=valor`` dos diretórios de um caminho (vale a primeira)."""
+    keys: dict[str, str] = {}
+    for part in Path(rel).parts[:-1]:
+        m = _HIVE_PART.match(part)
+        if m and m.group(1) not in keys:
+            keys[m.group(1)] = m.group(2)
+    return keys
+
+
 def period_from_path(rel: Path | str) -> tuple[str, str] | None:
     """Período de um caminho relativo ao dataset, ou ``None`` se não há período.
 
     Devolve ``(periodo, granularidade)`` conforme as partições do caminho:
 
-    - ``ano=``: ``AAAA``, ``anual``;
+    - ``ano=`` (ou ``periodo=AAAA``, ano puro com quatro dígitos): ``AAAA``,
+      ``anual``;
+    - ``ano=`` + ``mes=0``: ``AAAA``, ``anual`` (``mes=0`` é o marcador de
+      arquivo anual);
     - ``ano=`` + ``semestre=`` (1-2): ``AAAA-S1``, ``semestral``;
     - ``ano=`` + ``trimestre=`` (1-4): ``AAAA-T1``, ``trimestral``;
     - ``ano=`` + ``mes=`` (1-12) ou ``competencia=AAAAMM``: ``AAAA-MM``, ``mensal``;
     - ``ano=`` + ``mes=`` + ``dia=``: ``AAAA-MM-DD``, ``diaria``.
 
-    ``competencia=`` só vale sem ``ano=`` e sem ``semestre=``/``trimestre=``/
-    ``dia=`` (``ValueError``); os inteiros são só dígitos ASCII. Com ``ano=`` e
-    ``competencia=`` no mesmo caminho vale o ``ano=``. Valores inválidos (fora da
+    ``periodo=`` só vale sem ``ano=`` (com ``ano=`` vale o ``ano=``); outro valor
+    (``periodo=ate-2017``) levanta ``ValueError``. ``competencia=`` só vale sem
+    ``ano=`` e sem ``semestre=``/``trimestre=``/``dia=`` (``ValueError``); os
+    inteiros são só dígitos ASCII. Com ``ano=`` e ``competencia=`` no mesmo
+    caminho vale o ``ano=``. Valores inválidos (fora da
     faixa, ``dia`` inexistente no mês, não numéricos), ``dia=`` sem ``mes=`` e
     combinações ambíguas (por exemplo ``semestre=`` com ``trimestre=``)
     levantam ``ValueError``. Dentro de cada granularidade a ordem lexicográfica do
     período é a cronológica.
     """
-    parts = Path(rel).parts[:-1]
-    keys: dict[str, str] = {}
-    for part in parts:
-        m = _HIVE_PART.match(part)
-        if m and m.group(1) not in keys:
-            keys[m.group(1)] = m.group(2)
+    keys = _hive_keys(rel)
+    if "ano" not in keys and "periodo" in keys:
+        if not _ANO_PURO.fullmatch(keys["periodo"]):
+            raise ValueError(
+                f"partição periodo={keys['periodo']} não é um período (em {rel})"
+            )
+        keys["ano"] = keys["periodo"]
     if "ano" not in keys:
         if "competencia" not in keys:
             return None
@@ -226,6 +259,8 @@ def period_from_path(rel: Path | str) -> tuple[str, str] | None:
         raise ValueError(f"ano fora de 0-9999 em {rel}")
     sub = {k for k in _SUBPERIOD_KEYS if k in keys}
     if not sub:
+        return f"{ano:04d}", "anual"
+    if sub == {"mes"} and _is_mes_zero(keys):
         return f"{ano:04d}", "anual"
     if sub == {"semestre"}:
         semestre = _int_key(keys, "semestre", rel)
@@ -525,10 +560,25 @@ def profile_from_lake(
             f"(ex.: {no_period[0]})"
         )
 
+    # mes=0 (arquivo anual) num dataset: os meses 1..12 dele viram anuais.
+    marcador_anual = {
+        file
+        for file, (_, gran) in found_by_file.items()
+        if gran == "anual" and _is_mes_zero(_hive_keys(file.relative_to(base)))
+    }
     stats = {
-        file: _file_stats(pq, file, period if gran == "anual" else None)
+        file: _file_stats(
+            pq,
+            file,
+            period if gran == "anual" and file not in marcador_anual else None,
+        )
         for file, (period, gran) in found_by_file.items()
     }
+    if marcador_anual:
+        found_by_file = {
+            file: (period[:4], "anual") if gran == "mensal" else (period, gran)
+            for file, (period, gran) in found_by_file.items()
+        }
     for fs in stats.values():
         excluded.update(fs.member_columns)
 

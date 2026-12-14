@@ -114,6 +114,8 @@ from typing import Any
 
 from quantilica.core.identifiers import check_dataset_id
 from quantilica.core.lake_profile import (
+    _hive_keys,
+    _is_mes_zero,
     import_pyarrow_parquet,
     lake_parquet_files,
     period_from_path,
@@ -708,13 +710,26 @@ def schema_from_lake(lake_dir: Path | str, source_id: str, dataset_id: str) -> d
     particoes: list[str] = []
     columns: dict[str, list[str]] = {}
     periods: dict[str, tuple[str, str]] = {}
+    found_by_file: dict[Path, tuple[str, str] | None] = {}
+    for file in files:
+        try:
+            found_by_file[file] = period_from_path(file.relative_to(base))
+        except ValueError:
+            found_by_file[file] = None
+    # Com mes=0 (arquivo anual) no dataset, os meses 1..12 viram anuais, como no
+    # perfil: os períodos de uma coluna ficam todos na mesma granularidade.
+    anual = any(
+        f is not None
+        and f[1] == "anual"
+        and _is_mes_zero(_hive_keys(file.relative_to(base)))
+        for file, f in found_by_file.items()
+    )
     for file in files:
         rel = file.relative_to(base)
-        try:
-            found = period_from_path(rel)
-        except ValueError:
-            found = None
+        found = found_by_file[file]
         period = found[0] if found else None
+        if anual and found and found[1] == "mensal":
+            period = found[0][:4]
         for part in rel.parts[:-1]:
             key, sep, _ = part.partition("=")
             if sep and key not in particoes:
