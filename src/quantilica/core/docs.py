@@ -48,7 +48,9 @@ aparecem nos arquivos (ordenados por caminho); ``particoes`` são as chaves
 partições do caminho, no formato de
 :func:`quantilica.core.lake_profile.period_from_path` (``"AAAA"``, ``"AAAA-S1"``,
 ``"AAAA-T1"``, ``"AAAA-MM"`` ou ``"AAAA-MM-DD"``).
-Ficam ausentes se o dataset não tem partição ``ano``. Quem lê o esquema deve
+Ficam ausentes se o dataset não tem partição de período (``ano=``,
+``periodo=AAAA`` ou ``competencia=``) ou se algum arquivo tem um período
+inválido (por exemplo ``periodo=ate-2017``). Quem lê o esquema deve
 tratar as duas chaves como opcionais; a verificação (``check_fetcher_docs``)
 não as usa. As colunas físicas ``uf`` e ``_origem`` constam no esquema (e levam
 período), ao contrário do documento de :mod:`quantilica.core.lake_profile`.
@@ -711,11 +713,18 @@ def schema_from_lake(lake_dir: Path | str, source_id: str, dataset_id: str) -> d
     columns: dict[str, list[str]] = {}
     periods: dict[str, tuple[str, str]] = {}
     found_by_file: dict[Path, tuple[str, str] | None] = {}
+    periodo_invalido = False
     for file in files:
         try:
             found_by_file[file] = period_from_path(file.relative_to(base))
         except ValueError:
             found_by_file[file] = None
+            periodo_invalido = True
+    if periodo_invalido:
+        # Um período inválido (por exemplo periodo=ate-2017) tira a cobertura do
+        # dataset inteiro, como no perfil: sem ela, o resto afirmaria uma
+        # cobertura que não é a do dataset.
+        found_by_file = dict.fromkeys(files)
     # Com mes=0 (arquivo anual) no dataset, os meses 1..12 viram anuais, como no
     # perfil: os períodos de uma coluna ficam todos na mesma granularidade.
     anual = any(

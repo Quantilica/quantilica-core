@@ -15,10 +15,11 @@ Regras de cálculo
 - **Período** vem do caminho Hive, nunca do rodapé: ``ano=2005/mes=08`` vira
   ``"2005-08"`` (granularidade ``"mensal"``); só ``ano=2005`` vira ``"2005"``
   (``"anual"``); ``competencia=200508`` (sem ``ano=``) também vira
-  ``"2005-08"``. ``periodo=2014`` (ano puro, sem ``ano=``) vale como ``ano=2014``;
-  qualquer outro valor de ``periodo=`` (por exemplo o balde acumulado
-  ``periodo=ate-2017``) não é um período: o dataset fica sem perfil, com
-  ``ValueError``, em vez de mentir sobre a cobertura. Cinco granularidades
+  ``"2005-08"``. ``periodo=2014`` (ano puro, sem ``ano=`` nem ``competencia=``) vale
+  como ``ano=2014``; qualquer outro valor de ``periodo=`` (por exemplo o balde
+  acumulado ``periodo=ate-2017``) não é um ano: o dataset fica sem perfil, com
+  ``ValueError`` (não ``DatasetSemPeriodoError``), em vez de mentir sobre a
+  cobertura. Cinco granularidades
   (:data:`GRANULARIDADES`): ``anual``
   (``AAAA``), ``semestral`` (``ano=`` + ``semestre=1-2``, ``AAAA-S1``),
   ``trimestral`` (``ano=`` + ``trimestre=1-4``, ``AAAA-T1``), ``mensal``
@@ -27,7 +28,9 @@ Regras de cálculo
   ``mes=0`` é o marcador de arquivo anual (``ano=2019/mes=0`` vale ``ano=2019``):
   num dataset que tem ``mes=0`` em algum ano, os anos com ``mes=1..12`` entram
   como anuais também, com as linhas e os nulos dos meses somados no ano, e o
-  perfil inteiro é ``"anual"``. Sem nenhum ``mes=0``, o dataset tem uma
+  perfil inteiro é ``"anual"``. O mesmo ano com ``mes=0`` e também ``mes=1..12``
+  (ou ``ano=AAAA/`` sem ``mes``) é sobreposição e levanta ``ValueError``: somar
+  os dois contaria as linhas duas vezes. Sem nenhum ``mes=0``, o dataset tem uma
   granularidade só: misturar arquivos de granularidades diferentes (por exemplo
   com e sem ``mes``) levanta ``ValueError``. Dataset cujos arquivos
   não têm ``ano=`` (nem ``competencia=``) levanta uma vez só
@@ -139,6 +142,10 @@ _MENSAL_POR_MEMBRO = "mensal por membro"
 class DatasetSemPeriodoError(ValueError):
     """Nenhum arquivo do dataset tem a partição ``ano=``: não há período.
 
+    Vale também sem ``periodo=AAAA`` nem ``competencia=``. Um ``periodo=`` que
+    não é ano (``periodo=ate-2017``) levanta ``ValueError`` simples, não esta
+    subclasse.
+
     Subclasse de ``ValueError``: quem já capturava o erro antigo ("arquivo sem
     partição ano=") segue funcionando. O erro agora é do dataset, não de um
     arquivo.
@@ -224,8 +231,10 @@ def period_from_path(rel: Path | str) -> tuple[str, str] | None:
     - ``ano=`` + ``mes=`` (1-12) ou ``competencia=AAAAMM``: ``AAAA-MM``, ``mensal``;
     - ``ano=`` + ``mes=`` + ``dia=``: ``AAAA-MM-DD``, ``diaria``.
 
-    ``periodo=`` só vale sem ``ano=`` (com ``ano=`` vale o ``ano=``); outro valor
-    (``periodo=ate-2017``) levanta ``ValueError``. ``competencia=`` só vale sem
+    ``periodo=`` só vale sem ``ano=`` e sem ``competencia=`` no caminho (com um
+    dos dois vale ele, e ``periodo=`` é ignorado); fora disso, um valor que não
+    é um ano de quatro dígitos (``periodo=ate-2017``) levanta ``ValueError``
+    ("não é um ano AAAA"). ``competencia=`` só vale sem
     ``ano=`` e sem ``semestre=``/``trimestre=``/``dia=`` (``ValueError``); os
     inteiros são só dígitos ASCII. Com ``ano=`` e ``competencia=`` no mesmo
     caminho vale o ``ano=``. Valores inválidos (fora da
@@ -235,10 +244,10 @@ def period_from_path(rel: Path | str) -> tuple[str, str] | None:
     período é a cronológica.
     """
     keys = _hive_keys(rel)
-    if "ano" not in keys and "periodo" in keys:
+    if "ano" not in keys and "competencia" not in keys and "periodo" in keys:
         if not _ANO_PURO.fullmatch(keys["periodo"]):
             raise ValueError(
-                f"partição periodo={keys['periodo']} não é um período (em {rel})"
+                f"partição periodo={keys['periodo']!r} não é um ano AAAA (em {rel})"
             )
         keys["ano"] = keys["periodo"]
     if "ano" not in keys:
@@ -524,8 +533,10 @@ def profile_from_lake(
     lista :data:`EXCLUDED_COLUMNS`; chaves de partição Hive dos caminhos e as
     colunas de membro declaradas nos rodapés são sempre excluídas. Levanta
     ``FileNotFoundError`` (dataset ou Parquet ausente) e ``ValueError``
-    (``ano``/``mes`` inválidos, granularidade mista, ou
-    :class:`DatasetSemPeriodoError` quando nenhum arquivo tem ``ano=``).
+    (``ano``/``mes`` inválidos, ``periodo=`` que não é ano, granularidade mista,
+    ``mes=0`` sobreposto a ``mes=1..12`` no mesmo ano, ou
+    :class:`DatasetSemPeriodoError` quando nenhum arquivo tem ``ano=``,
+    ``periodo=AAAA`` ou ``competencia=``).
     """
     pq = import_pyarrow_parquet("profile_from_lake")
     base = Path(lake_dir) / source_id / dataset_id
@@ -560,7 +571,10 @@ def profile_from_lake(
             f"(ex.: {no_period[0]})"
         )
 
-    # mes=0 (arquivo anual) num dataset: os meses 1..12 dele viram anuais.
+    # mes=0 (arquivo anual) num dataset: os meses 1..12 dele viram anuais. Um
+    # arquivo agrupado em ano=AAAA/ (sem mes) com membros que trazem ``mes`` fica
+    # "mensal por membro" e, ao lado de mes=0, cai na granularidade mista abaixo
+    # (erro): nenhuma tentativa de converter o agrupado em anual.
     marcador_anual = {
         file
         for file, (_, gran) in found_by_file.items()
@@ -575,6 +589,20 @@ def profile_from_lake(
         for file, (period, gran) in found_by_file.items()
     }
     if marcador_anual:
+        anos_marcados = {found_by_file[f][0][:4] for f in marcador_anual}
+        for file, (period, gran) in found_by_file.items():
+            if file in marcador_anual or period[:4] not in anos_marcados:
+                continue
+            if gran == "mensal":
+                raise ValueError(
+                    f"ano {period[:4]} tem arquivo anual (mes=0) e mensais: "
+                    f"sobreposição em {base}"
+                )
+            if gran == "anual":
+                raise ValueError(
+                    f"ano {period[:4]} tem arquivo anual (mes=0) e outro arquivo "
+                    f"anual sem mes: sobreposição em {base}"
+                )
         found_by_file = {
             file: (period[:4], "anual") if gran == "mensal" else (period, gran)
             for file, (period, gran) in found_by_file.items()

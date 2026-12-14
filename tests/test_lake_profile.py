@@ -822,10 +822,18 @@ def test_period_from_path_periodo_ano_puro() -> None:
     assert period_from_path("periodo=2014/x.parquet") == ("2014", "anual")
     assert period_from_path("periodo=2014/uf=SP/x.parquet") == ("2014", "anual")
     assert period_from_path("periodo=2014/mes=3/x.parquet") == ("2014-03", "mensal")
-    # com ano= e periodo= no mesmo caminho vale o ano=
+    # com ano= ou competencia= no mesmo caminho vale ele; periodo= é ignorado
     assert period_from_path("ano=2020/periodo=2014/x.parquet") == ("2020", "anual")
     assert period_from_path("periodo=2014/competencia=201501/x.parquet") == (
-        "2014",
+        "2015-01",
+        "mensal",
+    )
+    assert period_from_path("periodo=1/competencia=201501/x.parquet") == (
+        "2015-01",
+        "mensal",
+    )
+    assert period_from_path("periodo=ate-2017/ano=2020/x.parquet") == (
+        "2020",
         "anual",
     )
 
@@ -841,10 +849,13 @@ def test_period_from_path_periodo_ano_puro() -> None:
         "periodo=+014/x.parquet",
         "periodo=2014-2016/x.parquet",
         "periodo=２０１４/x.parquet",
+        "periodo=2026-01/x.parquet",
+        "periodo=2026T1/x.parquet",
+        "periodo=2014\n/x.parquet",
     ],
 )
 def test_period_from_path_periodo_que_nao_e_ano_e_erro(rel: str) -> None:
-    with pytest.raises(ValueError, match="não é um período"):
+    with pytest.raises(ValueError, match="não é um ano AAAA"):
         period_from_path(rel)
 
 
@@ -892,17 +903,19 @@ def test_perfil_periodo_ate_fica_sem_perfil_com_motivo(tmp_path: Path) -> None:
     write(base, "periodo=ate-2017/p.parquet", {"v": [1]})
     write(base, "periodo=2018/p.parquet", {"v": [1]})
     write(base, "periodo=2019/p.parquet", {"v": [1]})
-    with pytest.raises(ValueError, match=r"periodo=ate-2017 não é um período"):
+    with pytest.raises(ValueError, match=r"periodo='ate-2017' não é um ano AAAA"):
         profile_from_lake(tmp_path, "alfa", "investidores")
 
 
-def test_schema_from_lake_ignora_periodo_ate(tmp_path: Path) -> None:
+def test_schema_from_lake_periodo_ate_omite_periodos_do_dataset(
+    tmp_path: Path,
+) -> None:
     base = tmp_path / "alfa" / "investidores"
     write(base, "periodo=ate-2017/p.parquet", {"v": [1]})
     write(base, "periodo=2018/p.parquet", {"v": [1]})
     schema = schema_from_lake(tmp_path, "alfa", "investidores")
-    (col,) = schema["colunas"]
-    assert (col["periodo_inicio"], col["periodo_fim"]) == ("2018", "2018")
+    # coerente com o perfil: um período inválido tira a cobertura do dataset todo
+    assert schema["colunas"] == [{"nome": "v", "tipos": ["int64"]}]
 
 
 def test_perfil_so_mes_zero_e_anual(tmp_path: Path) -> None:
@@ -997,3 +1010,31 @@ def test_dataset_sem_particao_de_periodo_mensagem(tmp_path: Path) -> None:
     write(tmp_path / "alfa" / "d", "unico.parquet", {"v": [1]})
     with pytest.raises(DatasetSemPeriodoError, match="dataset sem partição ano="):
         profile_from_lake(tmp_path, "alfa", "d")
+
+
+def test_perfil_mes_zero_e_meses_no_mesmo_ano_e_sobreposicao(tmp_path: Path) -> None:
+    base = tmp_path / "alfa" / "d"
+    write(base, "ano=2021/mes=0/p.parquet", {"v": list(range(12))})
+    for mes in range(1, 13):
+        write(base, f"ano=2021/mes={mes}/p.parquet", {"v": [mes]})
+    with pytest.raises(ValueError, match="ano 2021 tem arquivo anual .*sobreposição"):
+        profile_from_lake(tmp_path, "alfa", "d")
+
+
+def test_perfil_mes_zero_e_anual_sem_mes_no_mesmo_ano_e_sobreposicao(
+    tmp_path: Path,
+) -> None:
+    base = tmp_path / "alfa" / "d"
+    write(base, "ano=2021/mes=0/p.parquet", {"v": [1]})
+    write(base, "ano=2021/q.parquet", {"v": [1]})
+    with pytest.raises(ValueError, match="sobreposição"):
+        profile_from_lake(tmp_path, "alfa", "d")
+
+
+def test_perfil_mes_zero_varios_arquivos_do_mesmo_ano_somam(tmp_path: Path) -> None:
+    base = tmp_path / "alfa" / "d"
+    write(base, "ano=2021/mes=0/uf=SP/p.parquet", {"v": [1]})
+    write(base, "ano=2021/mes=0/uf=RJ/p.parquet", {"v": [1, 2]})
+    res = profile_from_lake(tmp_path, "alfa", "d")
+    assert res.perfil["periodos"] == ["2021"]
+    assert res.perfil["linhas"] == [3]
