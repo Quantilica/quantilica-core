@@ -557,12 +557,14 @@ def _variable_name(cell: str) -> str:
     Nome entre crases vale **literalmente**: o texto entre a primeira e a última
     crase, com os espaços das pontas, que são parte do nome real da coluna no
     Parquet (``` ` NOME ` ``` é ``" NOME "``). Os espaços de fora das crases são
-    o enchimento da tabela e saem. Sem crases, o nome é a célula aparada.
+    o enchimento da tabela e saem. Sem crases, o nome é a célula aparada. O ``\\|`` que
+    a tabela Markdown exige para um pipe dentro da célula volta a ser ``|``: a coluna
+    ``Fração de Destilados|Lev|Cort`` é escrita ``Fração de Destilados\\|Lev\\|Cort``.
     """
     cell = cell.strip()
     if len(cell) >= 2 and cell.startswith("`") and cell.endswith("`"):
-        return cell[1:-1]
-    return cell.strip("`").strip()
+        return cell[1:-1].replace("\\|", "|")
+    return cell.strip("`").strip().replace("\\|", "|")
 
 
 def parse_variables_table(text: str) -> list[str] | None:

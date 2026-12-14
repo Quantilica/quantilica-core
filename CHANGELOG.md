@@ -20,6 +20,10 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - `profile_from_lake` levanta `ValueError` ("sobreposição") quando o mesmo ano tem arquivo `mes=0` e também `mes=1..12` (ou `ano=AAAA/` sem `mes`): somar os dois contaria as linhas duas vezes. Um arquivo agrupado em `ano=AAAA/` com `mes` nos membros ao lado de `mes=0` segue sendo granularidade mista (erro).
 - `schema_from_lake`: se algum arquivo do dataset tem período inválido (por exemplo `periodo=ate-2017`), `periodo_inicio`/`periodo_fim` saem do dataset inteiro, coerente com o perfil (antes afirmava a cobertura só dos arquivos válidos).
 
+### Corrigido
+
+- `quantilica docs check` e `assert_fetcher_docs`: o nome de coluna com pipe (`Fração de Destilados|Lev|Cort`) já pode constar no dicionário de variáveis. A tabela Markdown exige `\|` dentro da célula, e a leitura devolvia o nome com a barra invertida (`Fração de Destilados\|Lev\|Cort`), que nunca batia com a coluna do esquema; agora o `\|` volta a ser `|`.
+
 ## [0.34.1] - 2026-12-14
 
 ### Corrigido

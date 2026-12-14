@@ -184,6 +184,20 @@ def test_variables_table_keeps_exact_name_between_backticks() -> None:
     ]
 
 
+def test_variables_table_unescapes_pipe_in_name() -> None:
+    variables = VARS + (
+        "| `Fração de Destilados\\|Lev\\|Cort` | A | text | a | | |\n"
+        "| `Associado` | B | text | b com \\| na descrição | | |\n"
+    )
+    assert parse_variables_table(page(variables=variables)) == [
+        "id_venda",
+        "valor",
+        "uf",
+        "Fração de Destilados|Lev|Cort",
+        "Associado",
+    ]
+
+
 # --- regras de erro -------------------------------------------------------------
 
 
