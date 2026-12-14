@@ -52,6 +52,9 @@ from .ratelimit import HostGuard, looks_like_maintenance_html
 from .retry import RetryError, async_retry_call, exponential_delay, retry_call
 from .storage import ExpectedFormat, validate_payload_signature
 
+_DEFAULT_MAX_REDIRECTS = 20
+"""``httpx2``'s own limit, kept for hosts without a :class:`HostPolicy`."""
+
 ProgressCallback = Callable[[int, int], None]
 """Callback invoked as ``(downloaded_bytes, total_bytes)`` during a stream.
 
@@ -177,6 +180,13 @@ class HostPolicy:
     statuses (or ``403``) is neutral: servers often refuse ``HEAD`` while
     serving ``GET``. ``detect_maintenance_html=False`` keeps only the
     status-based signal. ``stream()`` never inspects the body.
+
+    ``max_redirects`` is the most redirects one request to the host follows
+    (``httpx2``'s own limit, 20, for a host without a policy); one more raises
+    :class:`~quantilica.core.exceptions.TooManyRedirects` from ``request()``
+    (``stream()`` lets ``httpx2.TooManyRedirects`` through). The synchronous
+    :class:`HttpClient` applies it; :class:`AsyncHttpClient` does not read host
+    policies.
 
     ``max_concurrency`` caps the simultaneous requests to the host, for
     ``request()`` and ``stream()`` alike (a stream holds its slot until the
@@ -517,6 +527,7 @@ class HttpClient:
         self._host_slots_held = threading.local()
         self._lock = threading.Lock()
         self._client: httpx2.Client | None = None
+        self._limit_clients: dict[int, httpx2.Client] = {}
 
     def _extract_host(self, url: str) -> str:
         try:
@@ -721,10 +732,18 @@ class HttpClient:
     def min_interval(self, value: float) -> None:
         self._rate_limiter.min_interval = max(0.0, float(value))
 
-    def _build_client(self) -> httpx2.Client:
+    def _redirect_limit(self, url: str) -> int:
+        """Redirects one request to ``url`` may follow (its host policy's, or 20)."""
+        policy = self._policy_for(url)
+        return _DEFAULT_MAX_REDIRECTS if policy is None else policy.max_redirects
+
+    def _build_client(
+        self, max_redirects: int = _DEFAULT_MAX_REDIRECTS
+    ) -> httpx2.Client:
         return httpx2.Client(
             timeout=self.timeout,
             follow_redirects=self.follow_redirects,
+            max_redirects=max_redirects,
             headers=self.headers,
             verify=self.verify,
             transport=self.transport,
@@ -733,11 +752,33 @@ class HttpClient:
             http2=self.http2,
         )
 
-    def _get_client(self) -> tuple[httpx2.Client, bool]:
+    def _persistent_client(self, url: str) -> httpx2.Client:
+        """The persistent client, or a sibling with the redirect limit of ``url``.
+
+        ``httpx2`` fixes the redirect limit per client, so a host whose policy
+        asks for another limit gets its own client (built once, same cookies,
+        limits and TLS settings), closed with the persistent one.
+        """
+        client = self._client
+        assert client is not None
+        limit = self._redirect_limit(url)
+        if limit == client.max_redirects:
+            return client
+        with self._lock:
+            sibling = self._limit_clients.get(limit)
+            if sibling is None:
+                sibling = self._limit_clients[limit] = self._build_client(limit)
+        return sibling
+
+    def _get_client(self, url: str | None = None) -> tuple[httpx2.Client, bool]:
         """Retorna (client, is_persistent)."""  # noqa: E501
         if self._client is not None:
-            return self._client, True
-        return self._build_client(), False
+            if url is None:
+                return self._client, True
+            return self._persistent_client(url), True
+        if url is None:
+            return self._build_client(), False
+        return self._build_client(self._redirect_limit(url)), False
 
     def __enter__(self) -> HttpClient:
         if self._client is None:
@@ -748,11 +789,16 @@ class HttpClient:
         self.close()
 
     def close(self) -> None:
-        if self._client is not None:
-            try:
-                self._client.close()
-            finally:
-                self._client = None
+        siblings, self._limit_clients = list(self._limit_clients.values()), {}
+        try:
+            for sibling in siblings:
+                sibling.close()
+        finally:
+            if self._client is not None:
+                try:
+                    self._client.close()
+                finally:
+                    self._client = None
 
     def request(
         self,
@@ -789,7 +835,7 @@ class HttpClient:
             policy = self._policy_for(url)
             start = time.perf_counter()
             start_mono = time.monotonic()
-            client, is_persistent = self._get_client()
+            client, is_persistent = self._get_client(url)
 
             def _send(c: httpx2.Client) -> httpx2.Response:
                 try:
@@ -803,7 +849,7 @@ class HttpClient:
                         json=json,
                     )
                 except httpx2.TooManyRedirects as exc:
-                    limit = policy.max_redirects if policy is not None else 20
+                    limit = self._redirect_limit(url)
                     raise TooManyRedirects(
                         f"Too many redirects for {url} (limit: {limit})"
                     ) from exc
@@ -948,6 +994,7 @@ class HttpClient:
                     with httpx2.Client(
                         timeout=self.timeout,
                         follow_redirects=self.follow_redirects,
+                        max_redirects=self._redirect_limit(url),
                         headers=request_headers,
                         verify=self.verify,
                         transport=self.transport,
@@ -1789,7 +1836,7 @@ class HttpClient:
     ):
         if self._client is not None:
             # Sessão persistente — reusa o pool.
-            with self._client.stream(
+            with self._persistent_client(url).stream(
                 method, url, params=params, headers=headers, data=data
             ) as response:  # noqa: E501
                 self.cookies.update(response.cookies)
@@ -1817,6 +1864,7 @@ class HttpClient:
             with httpx2.Client(
                 timeout=self.timeout,
                 follow_redirects=self.follow_redirects,
+                max_redirects=self._redirect_limit(url),
                 headers=request_headers,
                 verify=self.verify,
                 transport=self.transport,

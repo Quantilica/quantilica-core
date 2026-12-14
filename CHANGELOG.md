@@ -9,6 +9,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ### Corrigido
 
+- `HostPolicy.max_redirects` passa a valer no `HttpClient` síncrono. O campo existia (padrão 10), mas o `httpx2` seguia com o limite próprio de 20 redirecionamentos e a mensagem de `TooManyRedirects` citava um limite que ninguém aplicava. Agora `request()`, `stream()` e o GET de reserva de `head_or_get()` seguem no máximo `max_redirects` redirecionamentos do host (um a mais levanta `TooManyRedirects` em `request()`; `stream()` deixa passar o `httpx2.TooManyRedirects`), com o limite do host da URL pedida; o cliente persistente (`with HttpClient(...)`) abre um cliente irmão por limite diferente e o fecha junto. Host sem política mantém o limite de 20. **Atenção:** quem tem política de host sem ajustar `max_redirects` passa de 20 para 10 redirecionamentos. O `AsyncHttpClient` não lê políticas de host e não muda.
 - `quantilica.core.odata.iter_odata_key_pages`: `$orderby` e `$select` saem com a vírgula sem espaço (`Data,n`, e não `Data, n`). A gramática do OData não admite espaço depois da vírgula, e o Olinda do BCB responde 400 (`The URI is malformed`) à forma antiga; quem montava a consulta à mão para contornar pode deixar de fazê-lo. Os servidores que aceitavam os dois formatos seguem aceitando.
 
 ## [0.34.0] - 2026-12-12
