@@ -97,7 +97,7 @@ def test_start_stop_and_base_filter_and_select():
     )
     assert [r["id"] for r in rows] == [6, 7, 8, 9, 10, 11, 12]
     assert fake.calls[0]["$filter"] == "(Indicador eq 'IPCA') and id ge 6 and id le 12"
-    assert fake.calls[0]["$select"] == "id, valor"
+    assert fake.calls[0]["$select"] == "id,valor"
     assert fake.calls[1]["$filter"].startswith("(Indicador eq 'IPCA') and id gt 10")
 
 
@@ -119,7 +119,28 @@ def test_repeated_keys_do_not_lose_or_duplicate_rows_at_page_boundary():
     )
     assert [(r["Data"], r["n"]) for r in out] == [(r["Data"], r["n"]) for r in rows]
     assert fake.calls[1]["$filter"] == "Data ge 2"
-    assert fake.calls[0]["$orderby"] == "Data, n"
+    assert fake.calls[0]["$orderby"] == "Data,n"
+
+
+def test_orderby_and_select_have_no_space_after_the_comma():
+    # Olinda answers 400 ("The URI is malformed") to ``$orderby=a, b``: the OData
+    # ABNF puts nothing between the comma and the next item.
+    rows = [{"Data": 1, "n": n, "x": n, "y": n} for n in range(3)]
+    fake = FakeOData(rows)
+    list(
+        iter_odata_rows(
+            fake,
+            key="Data",
+            page_size=10,
+            unique_key=False,
+            tiebreak=["n", "x"],
+            select=["x", "y", "Data"],
+        )
+    )
+    for call in fake.calls:
+        assert call["$orderby"] == "Data,n,x"
+        assert call["$select"] == "Data,x,y"
+        assert not any(", " in value for value in call.values())
 
 
 def test_repeated_keys_bigger_than_a_page_is_an_error():

@@ -7,6 +7,10 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Corrigido
+
+- `quantilica.core.odata.iter_odata_key_pages`: `$orderby` e `$select` saem com a vírgula sem espaço (`Data,n`, e não `Data, n`). A gramática do OData não admite espaço depois da vírgula, e o Olinda do BCB responde 400 (`The URI is malformed`) à forma antiga; quem montava a consulta à mão para contornar pode deixar de fazê-lo. Os servidores que aceitavam os dois formatos seguem aceitando.
+
 ## [0.34.0] - 2026-12-12
 
 ### Adicionado

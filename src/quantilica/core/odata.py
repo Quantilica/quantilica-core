@@ -129,7 +129,9 @@ def iter_odata_key_pages(
     last: Any = _UNSET
     seen_at_last = 0
     pages = 0
-    order_by = ", ".join([key, *tiebreak])
+    # OData's ABNF has no space after the comma of ``$orderby`` and ``$select``;
+    # Olinda answers 400 ("The URI is malformed") to ``"a, b"``.
+    order_by = ",".join([key, *tiebreak])
     while max_pages is None or pages < max_pages:
         parts: list[str] = []
         if last is not _UNSET:
@@ -146,7 +148,7 @@ def iter_odata_key_pages(
         params["$orderby"] = order_by
         params["$top"] = str(page_size)
         if select:
-            params["$select"] = ", ".join(dict.fromkeys([key, *select]))
+            params["$select"] = ",".join(dict.fromkeys([key, *select]))
 
         raw = list(fetch_page(params))
         rows = raw
