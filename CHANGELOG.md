@@ -7,6 +7,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [0.34.1] - 2026-12-14
+
 ### Corrigido
 
 - `HostPolicy.max_redirects` passa a valer no `HttpClient` síncrono: o limite configurado agora é o que o cliente aplica. O campo existia, mas o `httpx2` seguia com o limite próprio de 20 redirecionamentos e a mensagem de `TooManyRedirects` citava um limite que ninguém aplicava. `request()`, `stream()` e o GET de reserva de `head_or_get()` seguem no máximo `max_redirects` redirecionamentos do host da URL pedida (um a mais levanta `TooManyRedirects` em `request()`; `stream()` deixa passar o `httpx2.TooManyRedirects`). O padrão do campo é 20, o mesmo limite de antes: quem não ajusta `max_redirects` não vê diferença, e o host sem política também fica com 20. O cliente persistente (`with HttpClient(...)`) abre um cliente irmão por limite diferente, que usa o mesmo pote de cookies do persistente (um cookie gravado por um host com política, inclusive num salto de redirecionamento, vale para os hosts sem política e vice-versa) e é fechado junto. O `AsyncHttpClient` não lê políticas de host e não muda.
