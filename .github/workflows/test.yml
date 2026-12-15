@@ -29,7 +29,7 @@ jobs:
       python-versions: '["3.12","3.13","3.14"]'
       python-versions-quick: '["3.12","3.13"]'
       windows-python: "3.12"
-      coverage: false
+      coverage: true
       pyright: blocking
       pyright-with: true
       # Piso das dependências: a suíte também passa nas menores versões permitidas.
