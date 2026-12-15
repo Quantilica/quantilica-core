@@ -7,6 +7,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-15
+
 ### Adicionado
 
 - `quantilica.core.lake_profile.period_from_path` e `profile_from_lake` entendem mais dois formatos de partição de período, para os datasets do lake que não usam só `ano=`/`mes=1..12`:
