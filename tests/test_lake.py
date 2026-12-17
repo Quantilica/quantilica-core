@@ -242,6 +242,52 @@ def test_descriptor_dict_and_json_roundtrip():
     assert d.to_dict()["layout_version"] == 1
 
 
+def test_descriptor_schema_version_defaults_to_none_and_is_omitted():
+    d = _descriptor()
+    assert d.schema_version is None
+    assert "schema_version" not in d.to_dict()
+    assert "schema_version" not in json.loads(d.to_json())
+
+
+def test_descriptor_schema_version_roundtrip():
+    d = _descriptor(schema_version=lake.SCHEMA_VERSION)
+    assert d.to_dict()["schema_version"] == 2
+    assert json.loads(d.to_json())["schema_version"] == 2
+    assert DatasetDescriptor.from_dict(d.to_dict()) == d
+    assert DatasetDescriptor.from_json(d.to_json()) == d
+
+
+def test_descriptor_schema_version_save_and_load(tmp_path):
+    d = _descriptor(schema_version=2)
+    d.save(tmp_path)
+    assert DatasetDescriptor.load(tmp_path).schema_version == 2
+
+
+def test_descriptor_old_file_without_schema_version_stays_valid(tmp_path):
+    old = {
+        "source_id": "pdet",
+        "dataset_id": "caged",
+        "alias": "caged",
+        "partition_keys": ["ano"],
+        "partition_types": {"ano": "int"},
+        "partition_source": "file",
+        "contract_id": None,
+        "contract_version": None,
+        "converter": None,
+        "layout_version": 1,
+    }
+    (tmp_path / "_dataset.json").write_text(json.dumps(old), encoding="utf-8")
+    d = DatasetDescriptor.load(tmp_path)
+    assert d.schema_version is None
+    assert d.layout_version == 1
+    assert d.to_dict() == old
+
+
+def test_schema_version_constants():
+    assert lake.SCHEMA_VERSION == 2
+    assert lake.META_SCHEMA_VERSION == "quantilica.schema_version"
+
+
 def test_descriptor_to_json_keeps_non_ascii_and_ends_with_newline():
     text = _descriptor(alias="saúde").to_json()
     assert "saúde" in text

@@ -51,6 +51,13 @@ LAKE_ENTRY_POINT_GROUP = "quantilica.lake"
 DESCRIPTOR_FILENAME = "_dataset.json"
 LOCK_FILENAME = ".lock"
 LAYOUT_VERSION = 1
+# Version of the column-typing standard of the Parquet files: 2 is the typed,
+# conformed Parquet (columns follow the dataset's column contract). Datasets
+# written before it carry no ``schema_version`` and are read as untyped text.
+SCHEMA_VERSION = 2
+# Parquet footer key that records the schema version of each file. Optional:
+# files written before the typed layout do not carry it.
+META_SCHEMA_VERSION = "quantilica.schema_version"
 
 # Hive's marker for a missing partition value.
 HIVE_DEFAULT_PARTITION = "__HIVE_DEFAULT_PARTITION__"
@@ -277,6 +284,9 @@ class DatasetDescriptor:
     contract_version: int | None = None
     converter: str | None = None
     layout_version: int = LAYOUT_VERSION
+    # Column-typing standard of the dataset's Parquet files (see
+    # ``SCHEMA_VERSION``); ``None`` for datasets that predate it.
+    schema_version: int | None = None
 
     def __post_init__(self) -> None:
         if self.partition_source not in PARTITION_SOURCES:
@@ -286,7 +296,12 @@ class DatasetDescriptor:
             )
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        # Optional key: written only when present, so descriptors of datasets
+        # that predate the typed layout stay byte-identical.
+        if data["schema_version"] is None:
+            del data["schema_version"]
+        return data
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict(), indent=2, ensure_ascii=False) + "\n"

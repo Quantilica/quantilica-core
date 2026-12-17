@@ -7,6 +7,11 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Adicionado
+
+- `quantilica.core.lake.DatasetDescriptor` ganha o campo opcional `schema_version` (`int | None`, padrão `None`): a versão da norma de colunas dos Parquets do dataset. Vai para o `_dataset.json` só quando preenchido; descritores antigos, sem o campo, continuam válidos e voltam com `schema_version=None`, e chaves desconhecidas continuam ignoradas.
+- Constantes `quantilica.core.lake.SCHEMA_VERSION = 2` (Parquet tipado, com nomes conformados) e `META_SCHEMA_VERSION = "quantilica.schema_version"` (chave do rodapé do Parquet). A chave é opcional: arquivos escritos antes da norma não a trazem.
+
 ## [0.35.0] - 2026-12-15
 
 ### Adicionado
