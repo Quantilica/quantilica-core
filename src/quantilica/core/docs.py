@@ -115,7 +115,8 @@ estes **erros** (a transição é por fetcher: sem contrato nada muda):
 - a coluna ``Tipo`` do dicionário é incompatível com o tipo Arrow do esquema
   (``string`` é ``texto``; ``int*``, ``inteiro``; ``float``/``double``, ``número``
   ou ``decimal``; ``decimal128``, ``decimal``; ``date32``, ``data``;
-  ``timestamp``, ``data e hora``; ``bool``, ``lógico``);
+  ``timestamp``, ``data e hora``; ``time32``/``time64``, ``hora``;
+  ``bool``, ``lógico``);
 - coluna do contrato sem ``descricao``.
 
 O contrato é lido com ``tomllib``, só nos campos que a documentação usa; a
@@ -855,6 +856,7 @@ TIPOS_LEGIVEIS: dict[str, str] = {
     "timestamp": "data e hora",
     "timestamp_utc": "data e hora",
     "bool": "lógico",
+    "time": "hora",
 }
 """Tipo do contrato (``decimal(p,s)`` conta como ``decimal``) -> texto da coluna
 ``Tipo`` da tabela ``Variáveis``."""
@@ -914,8 +916,8 @@ def tipos_legiveis_do_arrow(tipo_arrow: str) -> frozenset[str] | None:
 
     ``string`` é ``texto``; ``int*``, ``inteiro``; ``float``/``double``, ``número``
     ou ``decimal``; ``decimal128``, ``decimal``; ``date32``, ``data``;
-    ``timestamp``, ``data e hora``; ``bool``, ``lógico``. ``None`` para um tipo
-    sem equivalente (``null``, ``dictionary``, ``binary``, listas...).
+    ``timestamp``, ``data e hora``; ``time32``/``time64``, ``hora``; ``bool``,
+    ``lógico``. ``None`` para um tipo sem equivalente (``null``, ``dictionary``, ``binary``, listas...).
     """
     nome = tipo_arrow.strip().lower()
     if nome in ("string", "large_string", "utf8", "large_utf8"):
@@ -930,6 +932,8 @@ def tipos_legiveis_do_arrow(tipo_arrow: str) -> frozenset[str] | None:
         return frozenset({"data"})
     if nome.startswith("timestamp"):
         return frozenset({"data e hora"})
+    if nome.startswith("time"):
+        return frozenset({"hora"})
     if nome in ("bool", "boolean"):
         return frozenset({"lógico"})
     return None

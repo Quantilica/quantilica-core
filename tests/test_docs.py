@@ -1089,12 +1089,23 @@ def test_contrato_a_colunas_diferentes_do_esquema(tmp_path: Path) -> None:
         ("timestamp[us]", {"data e hora"}),
         ("timestamp[us, tz=UTC]", {"data e hora"}),
         ("bool", {"lógico"}),
+        ("time64[us]", {"hora"}),
+        ("time32[s]", {"hora"}),
     ],
 )
 def test_contrato_b_tipo_compativel_com_arrow(
     tmp_path: Path, tipo_arrow: str, tipos_validos: set[str]
 ) -> None:
-    todos = {"texto", "inteiro", "número", "decimal", "data", "data e hora", "lógico"}
+    todos = {
+        "texto",
+        "inteiro",
+        "número",
+        "decimal",
+        "data",
+        "data e hora",
+        "lógico",
+        "hora",
+    }
     schema = {
         **SCHEMA,
         "colunas": [
