@@ -102,13 +102,34 @@ com ``strict=True`` em :func:`check_fetcher_docs` e :func:`assert_fetcher_docs`:
 - ``catalogado`` ou ``so-bruto`` com ``<id>.schema.json``, ou declarado pelo
   conversor;
 - ``<id>.schema.json`` sem página correspondente.
+
+Contrato de colunas (``<pacote>/contratos/<dataset_id>.columns.toml``, ver
+:func:`ler_contratos`): a tabela ``Variáveis`` de um dataset com contrato deriva
+dele (:func:`gerar_tabela_variaveis`, :func:`atualizar_variaveis`) e é conferida
+contra o esquema real. A verificação de um dataset **com** contrato acrescenta
+estes **erros** (a transição é por fetcher: sem contrato nada muda):
+
+- as colunas do contrato diferem exatamente das do ``<id>.schema.json``
+  (ignorando as colunas reservadas do motor ``_origem``, ``geom_*`` e ``bbox_*``
+  e as partições);
+- a coluna ``Tipo`` do dicionário é incompatível com o tipo Arrow do esquema
+  (``string`` é ``texto``; ``int*``, ``inteiro``; ``float``/``double``, ``número``
+  ou ``decimal``; ``decimal128``, ``decimal``; ``date32``, ``data``;
+  ``timestamp``, ``data e hora``; ``bool``, ``lógico``);
+- coluna do contrato sem ``descricao``.
+
+O contrato é lido com ``tomllib``, só nos campos que a documentação usa; a
+validação completa fica no ``quantilica-analytics``, de que este pacote não
+depende.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
-from collections.abc import Iterable
+import tomllib
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -127,15 +148,23 @@ __all__ = [
     "FICHA_MARKER",
     "LAKE_ESTADOS",
     "REQUIRED_SECTIONS",
+    "TIPOS_LEGIVEIS",
+    "ColunaContrato",
+    "ContratoColunas",
     "DatasetDocHeader",
     "DocFormatError",
     "DocProblem",
     "assert_fetcher_docs",
+    "atualizar_variaveis",
     "check_fetcher_docs",
+    "contratos_do_repositorio",
+    "gerar_tabela_variaveis",
+    "ler_contratos",
     "parse_dataset_page",
     "parse_variables_table",
     "render_ficha",
     "schema_from_lake",
+    "tipos_legiveis_do_arrow",
     "update_ficha",
     "write_schema",
 ]
@@ -567,6 +596,33 @@ def _variable_name(cell: str) -> str:
     return cell.strip("`").strip().replace("\\|", "|")
 
 
+def _variables_rows(text: str) -> tuple[list[str], list[list[str]]] | None:
+    """Cabeçalho e linhas da tabela "Coluna no lake" da seção Variáveis.
+
+    ``None`` se a seção ou a tabela não existir. A linha separadora fica de fora.
+    """
+    body = _section_body(text, "Variáveis")
+    if body is None:
+        return None
+    header: list[str] | None = None
+    rows: list[list[str]] = []
+    for line in body.splitlines():
+        if not line.strip().startswith("|"):
+            if header is not None:
+                break
+            continue
+        cells = _split_row(line)
+        if header is None:
+            if cells and cells[0].strip("` ").lower() == VARIABLES_FIRST_COLUMN.lower():
+                header = cells
+            continue
+        first = cells[0] if cells else ""
+        if re.fullmatch(r":?-{2,}:?", first.replace(" ", "")):
+            continue
+        rows.append(cells)
+    return None if header is None else (header, rows)
+
+
 def parse_variables_table(text: str) -> list[str] | None:
     """Nomes da primeira coluna da tabela "Coluna no lake" da seção Variáveis.
 
@@ -574,27 +630,11 @@ def parse_variables_table(text: str) -> list[str] | None:
     exato, inclusive com espaço nas pontas (``` ` NOME ` ``` devolve
     ``" NOME "``). ``None`` se a seção ou a tabela não existir.
     """
-    body = _section_body(text, "Variáveis")
-    if body is None:
+    table = _variables_rows(text)
+    if table is None:
         return None
-    names: list[str] | None = None
-    for line in body.splitlines():
-        if not line.strip().startswith("|"):
-            if names is not None:
-                break
-            continue
-        cells = _split_row(line)
-        if names is None:
-            if cells and cells[0].strip("` ").lower() == VARIABLES_FIRST_COLUMN.lower():
-                names = []
-            continue
-        first = cells[0] if cells else ""
-        if re.fullmatch(r":?-{2,}:?", first.replace(" ", "")):
-            continue
-        name = _variable_name(first)
-        if name:
-            names.append(name)
-    return names
+    names = (_variable_name(row[0]) for row in table[1])
+    return [name for name in names if name]
 
 
 # --- ficha técnica --------------------------------------------------------------
@@ -802,6 +842,389 @@ def write_schema(path: Path | str, schema: dict) -> bool:
     return True
 
 
+# --- contrato de colunas e tabela Variáveis ------------------------------------
+
+CONTRATO_SUFIXO = ".columns.toml"
+TIPOS_LEGIVEIS: dict[str, str] = {
+    "string": "texto",
+    "int32": "inteiro",
+    "int64": "inteiro",
+    "float64": "número",
+    "decimal": "decimal",
+    "date": "data",
+    "timestamp": "data e hora",
+    "timestamp_utc": "data e hora",
+    "bool": "lógico",
+}
+"""Tipo do contrato (``decimal(p,s)`` conta como ``decimal``) -> texto da coluna
+``Tipo`` da tabela ``Variáveis``."""
+
+VARIAVEIS_CABECALHO = (
+    "Coluna no lake",
+    "Na fonte",
+    "Tipo",
+    "Descrição",
+    "Unidade / códigos",
+    "Período",
+)
+
+_DECIMAL_CONTRATO = re.compile(r"^decimal\(\s*\d+\s*,\s*\d+\s*\)$")
+_INT_ARROW = re.compile(r"^u?int\d+$")
+
+
+@dataclass(frozen=True)
+class ColunaContrato:
+    """Uma ``[[coluna]]`` do contrato, só com os campos da documentação."""
+
+    nome: str
+    tipo: str
+    nome_na_fonte: tuple[str, ...] = ()
+    formato: str | None = None
+    descricao: str | None = None
+    unidade: str | None = None
+
+    @property
+    def tipo_legivel(self) -> str:
+        """Tipo em português da tabela ``Variáveis`` (``texto``, ``inteiro``...)."""
+        return _tipo_legivel(self.tipo)
+
+
+@dataclass(frozen=True)
+class ContratoColunas:
+    """Contrato de colunas de um dataset (``<dataset_id>.columns.toml``)."""
+
+    dataset_id: str
+    versao: int | None
+    colunas: tuple[ColunaContrato, ...]
+    origem: Path | None = field(default=None, compare=False)
+
+
+def _tipo_legivel(tipo: str) -> str:
+    chave = "decimal" if _DECIMAL_CONTRATO.match(tipo.strip()) else tipo.strip()
+    try:
+        return TIPOS_LEGIVEIS[chave]
+    except KeyError:
+        raise DocFormatError(
+            [f"tipo {tipo!r} fora de {', '.join(sorted(TIPOS_LEGIVEIS))}, decimal(p,s)"]
+        ) from None
+
+
+def tipos_legiveis_do_arrow(tipo_arrow: str) -> frozenset[str] | None:
+    """Textos de ``Tipo`` compatíveis com um tipo Arrow do ``schema.json``.
+
+    ``string`` é ``texto``; ``int*``, ``inteiro``; ``float``/``double``, ``número``
+    ou ``decimal``; ``decimal128``, ``decimal``; ``date32``, ``data``;
+    ``timestamp``, ``data e hora``; ``bool``, ``lógico``. ``None`` para um tipo
+    sem equivalente (``null``, ``dictionary``, ``binary``, listas...).
+    """
+    nome = tipo_arrow.strip().lower()
+    if nome in ("string", "large_string", "utf8", "large_utf8"):
+        return frozenset({"texto"})
+    if _INT_ARROW.match(nome):
+        return frozenset({"inteiro"})
+    if nome in ("float", "halffloat", "double") or re.match(r"^float\d+$", nome):
+        return frozenset({"número", "decimal"})
+    if nome.startswith("decimal"):
+        return frozenset({"decimal"})
+    if nome.startswith("date"):
+        return frozenset({"data"})
+    if nome.startswith("timestamp"):
+        return frozenset({"data e hora"})
+    if nome in ("bool", "boolean"):
+        return frozenset({"lógico"})
+    return None
+
+
+def _texto_opcional(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _ler_contrato(path: Path) -> ContratoColunas:
+    """Lê um ``.columns.toml`` (só nome, tipo, fonte, descrição, unidade, formato)."""
+    where = path.name
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise DocFormatError([f"{where}: contrato ilegível: {exc}"]) from exc
+    dataset = data.get("dataset")
+    if not isinstance(dataset, dict) or not isinstance(dataset.get("id"), str):
+        raise DocFormatError([f"{where}: falta [dataset] com id"])
+    dataset_id = dataset["id"].strip()
+    esperado = path.name.removesuffix(CONTRATO_SUFIXO)
+    if dataset_id != esperado:
+        raise DocFormatError(
+            [f"{where}: id {dataset_id!r} diferente do nome do arquivo {esperado!r}"]
+        )
+    raw_cols = data.get("coluna")
+    if not isinstance(raw_cols, list) or not raw_cols:
+        raise DocFormatError([f"{where}: o contrato não declara nenhuma [[coluna]]"])
+    colunas: list[ColunaContrato] = []
+    for i, col in enumerate(raw_cols, 1):
+        nome = col.get("nome") if isinstance(col, dict) else None
+        tipo = col.get("tipo") if isinstance(col, dict) else None
+        if not isinstance(nome, str) or not isinstance(tipo, str):
+            raise DocFormatError([f"{where}: coluna #{i}: faltam nome e tipo"])
+        fonte = col.get("nome_na_fonte", [])
+        if isinstance(fonte, str):
+            fonte = [fonte]
+        if not isinstance(fonte, list) or not all(isinstance(v, str) for v in fonte):
+            raise DocFormatError(
+                [f"{where}: coluna {nome!r}: nome_na_fonte deve ser lista de textos"]
+            )
+        try:
+            _tipo_legivel(tipo)
+        except DocFormatError as exc:
+            raise DocFormatError([f"{where}: coluna {nome!r}: {exc}"]) from None
+        colunas.append(
+            ColunaContrato(
+                nome=nome,
+                tipo=tipo.strip(),
+                nome_na_fonte=tuple(fonte),
+                formato=_texto_opcional(col.get("formato")),
+                descricao=_texto_opcional(col.get("descricao")),
+                unidade=_texto_opcional(col.get("unidade")),
+            )
+        )
+    versao = dataset.get("contract_version")
+    return ContratoColunas(
+        dataset_id=dataset_id,
+        versao=versao if isinstance(versao, int) else None,
+        colunas=tuple(colunas),
+        origem=path,
+    )
+
+
+def _contratos_do_dir(folder: Path) -> dict[str, ContratoColunas]:
+    contratos: dict[str, ContratoColunas] = {}
+    for path in sorted(folder.glob(f"*{CONTRATO_SUFIXO}")):
+        contrato = _ler_contrato(path)
+        contratos[contrato.dataset_id] = contrato
+    return contratos
+
+
+def ler_contratos(pacote_ou_dir: str | Path) -> dict[str, ContratoColunas]:
+    """Contratos de colunas empacotados, por ``dataset_id``.
+
+    ``pacote_ou_dir`` é uma pasta com ``<dataset_id>.columns.toml`` ou o nome de um
+    pacote importável (``"anac_fetcher"``), cuja subpasta ``contratos/`` é lida.
+    Pacote sem a subpasta devolve ``{}``. Levanta :class:`DocFormatError` com um
+    contrato ilegível ou fora do formato, e ``ValueError`` se o pacote não existir.
+    """
+    if isinstance(pacote_ou_dir, Path) or Path(pacote_ou_dir).is_dir():
+        folder = Path(pacote_ou_dir)
+        if not folder.is_dir():
+            raise ValueError(f"pasta de contratos não encontrada: {folder}")
+        return _contratos_do_dir(folder)
+    try:
+        spec = importlib.util.find_spec(str(pacote_ou_dir))
+    except (ImportError, ValueError):
+        spec = None
+    locations = list(spec.submodule_search_locations or []) if spec else []
+    if not locations:
+        raise ValueError(
+            f"pacote ou pasta de contratos não encontrado: {pacote_ou_dir}"
+        )
+    folder = Path(locations[0]) / "contratos"
+    return _contratos_do_dir(folder) if folder.is_dir() else {}
+
+
+def contratos_do_repositorio(repo_dir: Path | str) -> dict[str, ContratoColunas]:
+    """Contratos de ``src/<pacote>/contratos/*.columns.toml`` de um repositório."""
+    contratos: dict[str, ContratoColunas] = {}
+    for folder in sorted(Path(repo_dir).glob("src/*/contratos")):
+        if not folder.is_dir():
+            continue
+        for dataset_id, contrato in _contratos_do_dir(folder).items():
+            if dataset_id in contratos:
+                raise DocFormatError(
+                    [f"contrato de {dataset_id!r} repetido em {folder}"]
+                )
+            contratos[dataset_id] = contrato
+    return contratos
+
+
+def _periodo_texto(coluna: Mapping[str, Any] | None) -> str | None:
+    if not coluna:
+        return None
+    inicio, fim = coluna.get("periodo_inicio"), coluna.get("periodo_fim")
+    if not inicio or not fim:
+        return None
+    return str(inicio) if inicio == fim else f"{inicio} a {fim}"
+
+
+def gerar_tabela_variaveis(
+    contrato: ContratoColunas, schema_json: Mapping[str, Any] | None = None
+) -> str:
+    """Tabela Markdown ``Variáveis`` derivada do contrato (sem quebra final).
+
+    Uma linha por coluna do contrato, na ordem dele: ``Coluna no lake`` é o
+    ``nome``; ``Na fonte`` lista os ``nome_na_fonte`` separados por `` / ``;
+    ``Tipo`` é o tipo em português (:data:`TIPOS_LEGIVEIS`); ``Descrição`` e
+    ``Unidade / códigos`` vêm de ``descricao`` e ``unidade``; ``Período`` é o
+    ``periodo_inicio a periodo_fim`` da coluna no ``schema_json`` do dataset
+    (``—`` sem ele). Campo vazio vira ``—``.
+    """
+    periodos = {
+        str(c.get("nome")): c
+        for c in (schema_json or {}).get("colunas", [])
+        if isinstance(c, dict)
+    }
+    lines = [
+        "| " + " | ".join(VARIAVEIS_CABECALHO) + " |",
+        "|" + "---|" * len(VARIAVEIS_CABECALHO),
+    ]
+    for col in contrato.colunas:
+        fonte = " / ".join(f"`{n}`" for n in col.nome_na_fonte) or None
+        cells = (
+            f"`{col.nome}`",
+            fonte,
+            col.tipo_legivel,
+            col.descricao,
+            col.unidade,
+            _periodo_texto(periodos.get(col.nome)),
+        )
+        lines.append("| " + " | ".join(_cell(c) if c else "—" for c in cells) + " |")
+    return "\n".join(lines)
+
+
+def _section_span(lines: list[str], title: str) -> tuple[int, int] | None:
+    """``(linha do título, fim exclusivo)`` da seção ``## title``."""
+    start: int | None = None
+    in_fence = False
+    for i, line in enumerate(lines):
+        if _FENCE.match(line):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        match = _H2.match(line)
+        if match:
+            if start is not None:
+                return start, i
+            if match.group(1) == title:
+                start = i
+    return None if start is None else (start, len(lines))
+
+
+def atualizar_variaveis(pagina_md: str, tabela: str) -> str:
+    """Troca a tabela sob ``## Variáveis`` por ``tabela``, preservando o resto.
+
+    O texto livre antes e depois da tabela, as outras seções e a quebra final da
+    página ficam como estão. Sem tabela "Coluna no lake" na seção, ``tabela`` entra
+    no fim da seção. Levanta :class:`DocFormatError` se a página não tem a seção.
+    """
+    lines = pagina_md.split("\n")
+    span = _section_span(lines, "Variáveis")
+    if span is None:
+        raise DocFormatError(["a página não tem a seção '## Variáveis'"])
+    start, end = span
+    table_lines = tabela.strip("\n").split("\n")
+
+    first: int | None = None
+    in_fence = False
+    for i in range(start + 1, end):
+        if _FENCE.match(lines[i]):
+            in_fence = not in_fence
+            continue
+        if in_fence or not lines[i].strip().startswith("|"):
+            continue
+        cells = _split_row(lines[i])
+        if cells and cells[0].strip("` ").lower() == VARIABLES_FIRST_COLUMN.lower():
+            first = i
+            break
+    if first is not None:
+        last = first
+        while last + 1 < end and lines[last + 1].strip().startswith("|"):
+            last += 1
+        return "\n".join([*lines[:first], *table_lines, *lines[last + 1 :]])
+
+    body_end = end
+    while body_end - 1 > start and not lines[body_end - 1].strip():
+        body_end -= 1
+    head = lines[:body_end]
+    if head[-1].strip():
+        head.append("")
+    tail = lines[body_end:]
+    if tail and tail[0].strip():
+        tail.insert(0, "")
+    return "\n".join([*head, *table_lines, *tail])
+
+
+def _cell_tipo(text: str) -> str:
+    return text.strip().strip("`").strip().lower()
+
+
+def _conferir_contrato(
+    rel_schema: str,
+    contrato: ContratoColunas,
+    schema: Mapping[str, Any],
+    parts: set[str],
+    page_text: str,
+) -> list[str]:
+    """Achados do dataset com contrato (a), (b) e (c) do docstring do módulo."""
+    out: list[str] = []
+    schema_cols = [str(c["nome"]) for c in schema["colunas"]]
+    ignoradas = parts | {c for c in schema_cols if _reservada(c)}
+    do_contrato = [c.nome for c in contrato.colunas if c.nome not in ignoradas]
+    do_schema = [c for c in schema_cols if c not in ignoradas]
+    so_contrato = [c for c in do_contrato if c not in do_schema]
+    so_schema = [c for c in do_schema if c not in do_contrato]
+    if so_contrato:
+        out.append(
+            f"colunas do contrato que não estão no esquema {rel_schema}: "
+            + ", ".join(so_contrato)
+        )
+    if so_schema:
+        out.append(
+            f"colunas do esquema {rel_schema} que não estão no contrato: "
+            + ", ".join(so_schema)
+        )
+    vazias = [c.nome for c in contrato.colunas if not (c.descricao or "").strip()]
+    if vazias:
+        out.append("colunas do contrato sem descrição: " + ", ".join(vazias))
+
+    table = _variables_rows(page_text)
+    if table is None:
+        return out
+    header, rows = table
+    idx = next(
+        (i for i, h in enumerate(header) if h.strip("` ").lower() == "tipo"), None
+    )
+    if idx is None:
+        out.append("a tabela de variáveis não tem a coluna 'Tipo'")
+        return out
+    arrow = {
+        str(c["nome"]): [str(t) for t in c.get("tipos", [])] for c in schema["colunas"]
+    }
+    for row in rows:
+        nome = _variable_name(row[0]) if row else ""
+        if nome not in arrow or nome in parts or idx >= len(row):
+            continue
+        escrito = _cell_tipo(row[idx])
+        for tipo in arrow[nome]:
+            aceitos = tipos_legiveis_do_arrow(tipo)
+            if aceitos is None:
+                out.append(
+                    f"variável {nome!r}: o tipo {tipo!r} do esquema não tem "
+                    "equivalente na coluna 'Tipo'"
+                )
+            elif escrito not in aceitos:
+                out.append(
+                    f"variável {nome!r}: Tipo {row[idx]!r} não confere com o "
+                    f"tipo {tipo!r} do esquema (esperado: "
+                    + " ou ".join(sorted(aceitos))
+                    + ")"
+                )
+    return out
+
+
+def _reservada(nome: str) -> bool:
+    return nome == "_origem" or nome.startswith(("geom_", "bbox_"))
+
+
 # --- verificação ---------------------------------------------------------------
 
 
@@ -859,6 +1282,7 @@ def check_fetcher_docs(
     source_id: str,
     *,
     strict: bool = False,
+    contratos: Mapping[str, ContratoColunas] | str | Path | None = None,
 ) -> list[DocProblem]:
     """Verifica a pasta ``docs/`` de um fetcher (seção 6 da norma).
 
@@ -866,6 +1290,12 @@ def check_fetcher_docs(
     :class:`DocProblem` (vazia se tudo estiver certo); ``severity`` distingue
     erros de avisos. As regras da gramática do identificador e dos estados
     ``parcial`` e ``catalogado`` são avisos, e viram erros com ``strict=True``.
+
+    ``contratos`` são os contratos de colunas dos datasets (mapa por id, ou a
+    pasta ou o pacote que :func:`ler_contratos` lê). Sem o argumento, procura
+    ``../src/<pacote>/contratos/`` ao lado de ``docs_dir`` (o repositório do
+    fetcher); ``{}`` desliga. Dataset com contrato recebe as checagens do
+    docstring do módulo, sempre como erro; sem contrato nada muda.
     """
     docs_dir = Path(docs_dir)
     problems: list[DocProblem] = []
@@ -886,6 +1316,17 @@ def check_fetcher_docs(
         ):
             new(path, f"identificador ({p.rule}): {p.subject}: {p.message}")
 
+    mapa_contratos: Mapping[str, ContratoColunas] = {}
+    try:
+        if contratos is None:
+            mapa_contratos = contratos_do_repositorio(docs_dir.parent)
+        elif isinstance(contratos, Mapping):
+            mapa_contratos = contratos
+        else:
+            mapa_contratos = ler_contratos(contratos)
+    except (DocFormatError, ValueError) as exc:
+        err("contratos", f"contrato de colunas inválido: {exc}")
+
     if not (docs_dir / "README.md").is_file():
         err("docs/README.md", "página da fonte ausente")
 
@@ -898,6 +1339,12 @@ def check_fetcher_docs(
         if dataset not in pages:
             err(f"docs/datasets/{dataset}.md", "dataset declarado sem página")
             id_check(f"docs/datasets/{dataset}.md", dataset, None)
+    for dataset in sorted(mapa_contratos):
+        if dataset not in pages and dataset not in declared:
+            err(
+                f"docs/datasets/{dataset}.md",
+                "contrato de colunas sem página do dataset",
+            )
 
     # Páginas lidas uma vez. Página fora da declaração só é aceita se for
     # ``catalogado`` (conhecido e não coletado).
@@ -1014,6 +1461,11 @@ def check_fetcher_docs(
                 f"{len(schema_cols)} colunas",
             )
 
+        contrato = mapa_contratos.get(dataset)
+        reservadas = (
+            {c for c in schema_cols if _reservada(c)} if contrato is not None else set()
+        )
+
         documented = parse_variables_table(text)
         if documented is None:
             if "Variáveis" in titles:
@@ -1024,7 +1476,9 @@ def check_fetcher_docs(
                 )
         else:
             parts = set(schema["particoes"]) | set(header.lake_particoes)
-            expected = [c for c in schema_cols if c not in parts]
+            expected = [
+                c for c in schema_cols if c not in parts and c not in reservadas
+            ]
             documented, trimmed = _match_trimmed_names(documented, schema_cols)
             for written, exact in trimmed:
                 warn(
@@ -1044,6 +1498,13 @@ def check_fetcher_docs(
                     "variáveis do dicionário que não estão no esquema: "
                     + ", ".join(extra),
                 )
+
+        if contrato is not None:
+            parts_contrato = set(schema["particoes"]) | set(header.lake_particoes)
+            for message in _conferir_contrato(
+                rel_schema, contrato, schema, parts_contrato, text
+            ):
+                err(rel, message)
 
         keys = set(header.lake_chave) | set(schema["particoes"])
         numeric = [
@@ -1078,6 +1539,7 @@ def assert_fetcher_docs(
     source_id: str,
     *,
     strict: bool = False,
+    contratos: Mapping[str, ContratoColunas] | str | Path | None = None,
 ) -> None:
     """Para o pytest de cada fetcher: levanta ``AssertionError`` se houver erros.
 
@@ -1085,7 +1547,9 @@ def assert_fetcher_docs(
     do identificador e estados ``parcial``/``catalogado``) viram erros. A
     mensagem lista cada erro em uma linha.
     """
-    problems = check_fetcher_docs(docs_dir, datasets, source_id, strict=strict)
+    problems = check_fetcher_docs(
+        docs_dir, datasets, source_id, strict=strict, contratos=contratos
+    )
     errors = [p for p in problems if p.severity == "error"]
     if errors:
         raise AssertionError(

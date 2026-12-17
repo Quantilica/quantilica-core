@@ -11,7 +11,11 @@ import pytest
 from quantilica.core.docs import (
     DocFormatError,
     assert_fetcher_docs,
+    atualizar_variaveis,
     check_fetcher_docs,
+    contratos_do_repositorio,
+    gerar_tabela_variaveis,
+    ler_contratos,
     parse_dataset_page,
     parse_variables_table,
     schema_from_lake,
@@ -757,3 +761,436 @@ def test_several_spaced_variants_of_one_column_all_warn(tmp_path: Path) -> None:
     problems = check_fetcher_docs(docs, ["vendas"], "alfa")
     assert messages(problems) == ""
     assert messages(problems, "warning").count("difere do nome exato") == 2
+
+
+# --- contrato de colunas: tabela Variáveis e checagens ---------------------------
+
+CONTRATO = """\
+[dataset]
+id = "vendas"
+contract_version = 2
+
+[[coluna]]
+nome = "id_venda"
+nome_na_fonte = ["ID", "id_venda_antigo"]
+tipo = "int64"
+descricao = "Identificador da venda."
+
+[[coluna]]
+nome = "valor"
+nome_na_fonte = "VLR"
+tipo = "float64"
+descricao = "Valor vendido."
+unidade = "R$"
+
+[[coluna]]
+nome = "uf"
+tipo = "string"
+descricao = "Estado da venda."
+"""
+
+TODOS_OS_TIPOS = """\
+[dataset]
+id = "tipos"
+
+[[coluna]]
+nome = "a_texto"
+tipo = "string"
+descricao = "a"
+[[coluna]]
+nome = "b_int32"
+tipo = "int32"
+descricao = "b"
+[[coluna]]
+nome = "c_int64"
+tipo = "int64"
+descricao = "c"
+[[coluna]]
+nome = "d_decimal"
+tipo = "decimal(18, 2)"
+descricao = "d"
+[[coluna]]
+nome = "e_numero"
+tipo = "float64"
+descricao = "e"
+[[coluna]]
+nome = "f_data"
+tipo = "date"
+formato = "ymd"
+descricao = "f"
+[[coluna]]
+nome = "g_data_hora"
+tipo = "timestamp"
+formato = "iso"
+descricao = "g"
+[[coluna]]
+nome = "h_data_hora_utc"
+tipo = "timestamp_utc"
+formato = "iso"
+descricao = "h"
+[[coluna]]
+nome = "i_logico"
+tipo = "bool"
+verdadeiro = ["S"]
+falso = ["N"]
+descricao = "i"
+"""
+
+
+def write_contrato(root: Path, text: str = CONTRATO, name: str = "vendas") -> Path:
+    folder = root / "src" / "alfa_fetcher" / "contratos"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{name}.columns.toml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def contrato_de(text: str, tmp_path: Path, name: str):
+    return ler_contratos(write_contrato(tmp_path, text, name).parent)[name]
+
+
+def linhas(tabela: str) -> list[list[str]]:
+    return [
+        [c.strip() for c in line.strip("|").split("|")]
+        for line in tabela.splitlines()[2:]
+    ]
+
+
+def test_gerar_tabela_traduz_cada_tipo(tmp_path: Path) -> None:
+    contrato = contrato_de(TODOS_OS_TIPOS, tmp_path, "tipos")
+    tabela = gerar_tabela_variaveis(contrato)
+    assert tabela.splitlines()[0] == (
+        "| Coluna no lake | Na fonte | Tipo | Descrição | Unidade / códigos | Período |"
+    )
+    assert [r[2] for r in linhas(tabela)] == [
+        "texto",
+        "inteiro",
+        "inteiro",
+        "decimal",
+        "número",
+        "data",
+        "data e hora",
+        "data e hora",
+        "lógico",
+    ]
+    assert linhas(tabela)[0][:2] == ["`a_texto`", "—"]
+    assert parse_variables_table("## Variáveis\n\n" + tabela) == [
+        c.nome for c in contrato.colunas
+    ]
+
+
+def test_gerar_tabela_fonte_unidade_e_periodo(tmp_path: Path) -> None:
+    contrato = contrato_de(CONTRATO, tmp_path, "vendas")
+    schema = {
+        "colunas": [
+            {"nome": "id_venda", "periodo_inicio": "2020-01", "periodo_fim": "2026-08"},
+            {"nome": "valor", "periodo_inicio": "2022-01", "periodo_fim": "2022-01"},
+        ]
+    }
+    rows = linhas(gerar_tabela_variaveis(contrato, schema))
+    assert rows[0] == [
+        "`id_venda`",
+        "`ID` / `id_venda_antigo`",
+        "inteiro",
+        "Identificador da venda.",
+        "—",
+        "2020-01 a 2026-08",
+    ]
+    assert rows[1][1] == "`VLR`"
+    assert rows[1][4] == "R$"
+    assert rows[1][5] == "2022-01"  # início = fim
+    assert rows[2][5] == "—"  # coluna sem período no esquema
+    assert linhas(gerar_tabela_variaveis(contrato))[0][5] == "—"  # sem esquema
+
+
+def test_gerar_tabela_escapa_pipe_na_descricao(tmp_path: Path) -> None:
+    texto = CONTRATO.replace("Estado da venda.", "A | B")
+    contrato = contrato_de(texto, tmp_path, "vendas")
+    tabela = gerar_tabela_variaveis(contrato)
+    assert "A \\| B" in tabela
+    assert len(parse_variables_table("## Variáveis\n\n" + tabela)) == 3
+
+
+PAGINA = """\
+# Vendas
+
+## Resumo
+
+Texto.
+
+## Variáveis
+
+Introdução livre sobre as colunas.
+
+| Coluna no lake | Na fonte | Tipo | Descrição | Unidade / códigos | Período |
+|---|---|---|---|---|---|
+| `velha` | X | int | velha | | |
+
+Nota depois da tabela.
+
+## No lake
+
+| Coluna no lake | Outra |
+|---|---|
+| `fica` | intacta |
+"""
+
+TABELA = "| Coluna no lake | Tipo |\n|---|---|\n| `nova` | texto |"
+
+
+def test_atualizar_variaveis_troca_so_a_tabela() -> None:
+    novo = atualizar_variaveis(PAGINA, TABELA)
+    assert novo == PAGINA.replace(
+        "| Coluna no lake | Na fonte | Tipo | Descrição | Unidade / códigos "
+        "| Período |\n|---|---|---|---|---|---|\n| `velha` | X | int | velha | | |",
+        TABELA,
+    )
+    assert "Introdução livre sobre as colunas." in novo
+    assert "Nota depois da tabela." in novo
+    assert "| `fica` | intacta |" in novo
+    assert atualizar_variaveis(novo, TABELA) == novo  # idempotente
+
+
+def test_atualizar_variaveis_sem_secao() -> None:
+    with pytest.raises(DocFormatError, match="Variáveis"):
+        atualizar_variaveis("# T\n\n## Resumo\n\ntexto\n", TABELA)
+
+
+def test_atualizar_variaveis_ignora_titulo_em_bloco_de_codigo() -> None:
+    texto = "## Resumo\n\n```\n## Variáveis\n```\n"
+    with pytest.raises(DocFormatError):
+        atualizar_variaveis(texto, TABELA)
+
+
+def test_atualizar_variaveis_secao_sem_tabela_acrescenta() -> None:
+    texto = "## Variáveis\n\nSó texto.\n\n## No lake\n\nx\n"
+    assert atualizar_variaveis(texto, TABELA) == (
+        "## Variáveis\n\nSó texto.\n\n" + TABELA + "\n\n## No lake\n\nx\n"
+    )
+    ultima = "## Variáveis\n"
+    assert atualizar_variaveis(ultima, TABELA) == "## Variáveis\n\n" + TABELA + "\n"
+
+
+def test_atualizar_variaveis_pagina_real(tmp_path: Path) -> None:
+    contrato = contrato_de(CONTRATO, tmp_path, "vendas")
+    novo = atualizar_variaveis(page(), gerar_tabela_variaveis(contrato, SCHEMA))
+    assert parse_variables_table(novo) == ["id_venda", "valor", "uf"]
+    assert "R$" in novo
+    assert novo.count("## Variáveis") == 1
+    header, sections = parse_dataset_page_text(tmp_path, novo)
+    assert sections == SECTIONS
+
+
+def parse_dataset_page_text(root: Path, text: str):
+    path = root / "p.md"
+    path.write_text(text, encoding="utf-8")
+    return parse_dataset_page(path)
+
+
+def test_ler_contratos_de_pasta_e_de_pacote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_contrato(tmp_path)
+    pasta = tmp_path / "src" / "alfa_fetcher" / "contratos"
+    contratos = ler_contratos(pasta)
+    assert list(contratos) == ["vendas"]
+    assert contratos["vendas"].versao == 2
+    assert contratos["vendas"].colunas[1].nome_na_fonte == ("VLR",)
+    assert contratos_do_repositorio(tmp_path) == contratos
+
+    (tmp_path / "src" / "alfa_fetcher" / "__init__.py").write_text("", "utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path / "src"))
+    assert ler_contratos("alfa_fetcher") == contratos
+    (tmp_path / "src" / "sem_contratos").mkdir()
+    (tmp_path / "src" / "sem_contratos" / "__init__.py").write_text("", "utf-8")
+    assert ler_contratos("sem_contratos") == {}
+    with pytest.raises(ValueError, match="não encontrado"):
+        ler_contratos("pacote_que_nao_existe_xyz")
+    assert contratos_do_repositorio(tmp_path / "vazio") == {}
+
+
+@pytest.mark.parametrize(
+    ("texto", "mensagem"),
+    [
+        ("[dataset\n", "ilegível"),
+        ("[[coluna]]\nnome='a'\ntipo='string'\n", "falta \\[dataset\\]"),
+        (CONTRATO.replace('id = "vendas"', 'id = "outro"'), "diferente do nome"),
+        (CONTRATO.replace('tipo = "int64"', 'tipo = "inteiro"'), "tipo 'inteiro'"),
+        ('[dataset]\nid = "vendas"\n', "nenhuma"),
+        (CONTRATO.replace('"VLR"', "3"), "nome_na_fonte"),
+    ],
+)
+def test_ler_contratos_invalido(tmp_path: Path, texto: str, mensagem: str) -> None:
+    pasta = write_contrato(tmp_path, texto).parent
+    with pytest.raises(DocFormatError, match=mensagem):
+        ler_contratos(pasta)
+
+
+def docs_com_contrato(
+    root: Path, *, tipos=("inteiro", "número", "texto"), **kw
+) -> Path:
+    schema = kw.pop("schema", SCHEMA)
+    tabela = gerar_tabela_variaveis(contrato_de(CONTRATO, root, "vendas"), schema)
+    linhas_ = tabela.splitlines()
+    for i, tipo in enumerate(tipos):
+        cells = linhas_[2 + i].split(" | ")
+        cells[2] = tipo
+        linhas_[2 + i] = " | ".join(cells)
+    texto = page(variables="\n".join(linhas_) + "\n")
+    return make_docs(root, text=texto, schema=schema, **kw)
+
+
+def test_com_contrato_tudo_certo(tmp_path: Path) -> None:
+    docs = docs_com_contrato(tmp_path)
+    assert check_fetcher_docs(docs, ["vendas"], "alfa") == []
+
+
+def test_contrato_ignora_reservadas_e_particoes(tmp_path: Path) -> None:
+    schema = {
+        **SCHEMA,
+        "colunas": [
+            *SCHEMA["colunas"],
+            {"nome": "_origem", "tipos": ["string"]},
+            {"nome": "geom_wkb", "tipos": ["binary"]},
+            {"nome": "bbox_minx", "tipos": ["double"]},
+            {"nome": "ano", "tipos": ["int32"]},  # partição também física
+        ],
+    }
+    docs = docs_com_contrato(tmp_path, schema=schema)
+    # A página não documenta as reservadas nem a partição: nenhum erro.
+    (docs / "datasets" / "vendas.schema.json").write_text(json.dumps(schema), "utf-8")
+    assert messages(check_fetcher_docs(docs, ["vendas"], "alfa")) == ""
+
+
+def test_contrato_a_colunas_diferentes_do_esquema(tmp_path: Path) -> None:
+    schema = {
+        **SCHEMA,
+        "colunas": [*SCHEMA["colunas"][:2], {"nome": "extra", "tipos": ["string"]}],
+    }
+    docs = docs_com_contrato(tmp_path)
+    (docs / "datasets" / "vendas.schema.json").write_text(json.dumps(schema), "utf-8")
+    msg = messages(check_fetcher_docs(docs, ["vendas"], "alfa"))
+    assert "colunas do contrato que não estão no esquema" in msg
+    assert "uf" in msg
+    assert "colunas do esquema docs/datasets/vendas.schema.json que não estão" in msg
+    assert "extra" in msg
+
+
+@pytest.mark.parametrize(
+    ("tipo_arrow", "tipos_validos"),
+    [
+        ("string", {"texto"}),
+        ("int32", {"inteiro"}),
+        ("int64", {"inteiro"}),
+        ("double", {"número", "decimal"}),
+        ("float", {"número", "decimal"}),
+        ("decimal128(18, 2)", {"decimal"}),
+        ("date32[day]", {"data"}),
+        ("timestamp[us]", {"data e hora"}),
+        ("timestamp[us, tz=UTC]", {"data e hora"}),
+        ("bool", {"lógico"}),
+    ],
+)
+def test_contrato_b_tipo_compativel_com_arrow(
+    tmp_path: Path, tipo_arrow: str, tipos_validos: set[str]
+) -> None:
+    todos = {"texto", "inteiro", "número", "decimal", "data", "data e hora", "lógico"}
+    schema = {
+        **SCHEMA,
+        "colunas": [
+            {"nome": "id_venda", "tipos": ["int64"]},
+            {"nome": "valor", "tipos": ["double"]},
+            {"nome": "uf", "tipos": [tipo_arrow]},
+        ],
+    }
+    for tipo in sorted(todos):
+        raiz = tmp_path / tipo.replace(" ", "_")
+        docs = docs_com_contrato(raiz, tipos=("inteiro", "número", tipo), schema=schema)
+        erros = messages(check_fetcher_docs(docs, ["vendas"], "alfa"))
+        if tipo in tipos_validos:
+            assert erros == "", (tipo_arrow, tipo)
+        else:
+            assert "Tipo" in erros and "uf" in erros, (tipo_arrow, tipo)
+
+
+def test_contrato_b_tipo_arrow_sem_equivalente(tmp_path: Path) -> None:
+    schema = {
+        **SCHEMA,
+        "colunas": [*SCHEMA["colunas"][:2], {"nome": "uf", "tipos": ["binary"]}],
+    }
+    docs = docs_com_contrato(tmp_path, schema=schema)
+    assert "não tem equivalente" in messages(
+        check_fetcher_docs(docs, ["vendas"], "alfa")
+    )
+
+
+def test_contrato_b_exige_coluna_tipo(tmp_path: Path) -> None:
+    variaveis = (
+        "| Coluna no lake | Descrição |\n|---|---|\n"
+        "| `id_venda` | a |\n| `valor` | b |\n| `uf` | c |\n"
+    )
+    docs = make_docs(tmp_path, text=page(variables=variaveis))
+    write_contrato(tmp_path)
+    assert "não tem a coluna 'Tipo'" in messages(
+        check_fetcher_docs(docs, ["vendas"], "alfa")
+    )
+
+
+def test_contrato_c_descricao_vazia(tmp_path: Path) -> None:
+    texto = CONTRATO.replace('descricao = "Valor vendido."', 'descricao = "  "')
+    texto = texto.replace('descricao = "Estado da venda."\n', "")
+    docs = docs_com_contrato(tmp_path)
+    write_contrato(tmp_path, texto)
+    msg = messages(check_fetcher_docs(docs, ["vendas"], "alfa"))
+    assert "colunas do contrato sem descrição: valor, uf" in msg
+
+
+def test_contrato_com_estado_parcial_tambem_e_erro(tmp_path: Path) -> None:
+    docs = docs_com_contrato(tmp_path, tipos=("inteiro", "número", "data"))
+    pagina = docs / "datasets" / "vendas.md"
+    pagina.write_text(
+        pagina.read_text("utf-8").replace(
+            "estado: convertido", 'estado: parcial, falta: "2019"'
+        ),
+        "utf-8",
+    )
+    assert "Tipo" in messages(check_fetcher_docs(docs, ["vendas"], "alfa"))
+
+
+def test_contrato_sem_pagina(tmp_path: Path) -> None:
+    docs = make_docs(tmp_path)
+    write_contrato(tmp_path, CONTRATO.replace("vendas", "outro"), "outro")
+    assert "contrato de colunas sem página" in messages(
+        check_fetcher_docs(docs, ["vendas"], "alfa")
+    )
+
+
+def test_contrato_invalido_vira_erro(tmp_path: Path) -> None:
+    docs = make_docs(tmp_path)
+    write_contrato(tmp_path, "[dataset\n")
+    assert "contrato de colunas inválido" in messages(
+        check_fetcher_docs(docs, ["vendas"], "alfa")
+    )
+
+
+def test_sem_contrato_o_comportamento_nao_muda(tmp_path: Path) -> None:
+    """Tipo escrito à mão ('int', 'double') e sem contrato: nada é conferido."""
+    docs = make_docs(tmp_path)
+    assert check_fetcher_docs(docs, ["vendas"], "alfa") == []
+    # Pasta de contratos vazia ou sem o dataset: também não conta.
+    (tmp_path / "src" / "alfa_fetcher" / "contratos").mkdir(parents=True)
+    assert check_fetcher_docs(docs, ["vendas"], "alfa") == []
+    # E o mesmo dicionário com um contrato passaria a ser erro (tipo 'int').
+    write_contrato(tmp_path)
+    assert "Tipo" in messages(check_fetcher_docs(docs, ["vendas"], "alfa"))
+    # Contratos desligados explicitamente voltam ao comportamento antigo.
+    assert check_fetcher_docs(docs, ["vendas"], "alfa", contratos={}) == []
+
+
+def test_contratos_por_argumento_e_assert(tmp_path: Path) -> None:
+    docs = docs_com_contrato(tmp_path)
+    pasta = tmp_path / "src" / "alfa_fetcher" / "contratos"
+    assert_fetcher_docs(docs, ["vendas"], "alfa", contratos=pasta)
+    ruim = make_docs(tmp_path / "b")
+    with pytest.raises(AssertionError, match="Tipo"):
+        assert_fetcher_docs(ruim, ["vendas"], "alfa", contratos=pasta)
