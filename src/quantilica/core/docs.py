@@ -917,7 +917,8 @@ def tipos_legiveis_do_arrow(tipo_arrow: str) -> frozenset[str] | None:
     ``string`` é ``texto``; ``int*``, ``inteiro``; ``float``/``double``, ``número``
     ou ``decimal``; ``decimal128``, ``decimal``; ``date32``, ``data``;
     ``timestamp``, ``data e hora``; ``time32``/``time64``, ``hora``; ``bool``,
-    ``lógico``. ``None`` para um tipo sem equivalente (``null``, ``dictionary``, ``binary``, listas...).
+    ``lógico``. ``None`` para um tipo sem equivalente (``null``, ``dictionary``,
+    ``binary``, listas...).
     """
     nome = tipo_arrow.strip().lower()
     if nome in ("string", "large_string", "utf8", "large_utf8"):
