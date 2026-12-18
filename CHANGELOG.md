@@ -7,11 +7,13 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
-## [0.36.0] - 2026-12-18
-
 ### Adicionado
 
 - **Download idêntico ao vigente registra `verified_at` no sidecar.** Com `deduplicate_by_sha256=True`, quando o conteúdo baixado é igual ao de uma versão já guardada, nenhuma versão nova é criada (como antes) e o sidecar da versão mantida passa a ganhar a chave `verified_at` (ISO 8601 UTC): a hora em que um download confirmou que aquele conteúdo ainda é o da fonte. `fetched_at`, `sha256`, `size_bytes` e `source_meta` não mudam; o sidecar conserva o mtime e as permissões e a chave só avança no tempo (um valor gravado mais de um dia à frente do relógio é tratado como inválido e sobrescrito). Sem isso, quem planeja a coleta seguinte não distinguia "conferido agora" de "sem conferir há semanas" e baixava os mesmos bytes de novo. Falha ao gravar a chave nunca derruba o download. Novas `quantilica.core.manifests.mark_sidecar_verified`, `read_sidecar_verified_at` e `VERIFIED_AT_KEY`.
+
+## [0.36.0] - 2026-12-18
+
+### Adicionado
 
 - `quantilica.core.docs` reconhece o tipo `time` (hora do dia) do contrato de colunas: a coluna `Tipo` da tabela `Variáveis` é `hora`, compatível com `time32`/`time64` do esquema de referência.
 - **Tabela `Variáveis` derivada do contrato de colunas** (`quantilica.core.docs`). `ler_contratos(pacote_ou_dir)` lê os `<dataset_id>.columns.toml` de uma pasta ou da subpasta `contratos/` de um pacote (`contratos_do_repositorio(repo)` procura em `src/*/contratos/`), só com `tomllib` e só nos campos da documentação (`nome`, `nome_na_fonte`, `tipo`, `descricao`, `unidade`, `formato`). `gerar_tabela_variaveis(contrato, schema_json)` produz a tabela com o tipo em português (`texto`, `inteiro`, `decimal`, `número`, `data`, `data e hora`, `lógico`), `nome_na_fonte` separados por ` / ` e o período de cada coluna lido do `<dataset_id>.schema.json`. `atualizar_variaveis(pagina_md, tabela)` troca a tabela sob `## Variáveis` e preserva o resto da página, inclusive o texto livre antes e depois dela; sem a seção, levanta `DocFormatError`.
