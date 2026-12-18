@@ -7,6 +7,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-18
+
 ### Adicionado
 
 - `quantilica.core.docs` reconhece o tipo `time` (hora do dia) do contrato de colunas: a coluna `Tipo` da tabela `Variáveis` é `hora`, compatível com `time32`/`time64` do esquema de referência.
