@@ -520,12 +520,28 @@ def test_mark_sidecar_verified_grava_so_verified_at_e_guarda_mtime(tmp_path):
 def test_mark_sidecar_verified_so_avanca(tmp_path):
     target, _sidecar, _ = _sidecar_payload(tmp_path)
     newer = dt.datetime(2026, 12, 18, 7, 30, tzinfo=dt.UTC)
-    older = dt.datetime(2026, 12, 10, 7, 30, tzinfo=dt.UTC)
+    older = dt.datetime(2026, 12, 18, 6, 30, tzinfo=dt.UTC)
 
     assert mark_sidecar_verified(target, verified_at=newer) is True
     assert mark_sidecar_verified(target, verified_at=older) is False
     assert mark_sidecar_verified(target, verified_at=newer) is False
     assert read_sidecar_verified_at(target) == newer
+
+
+def test_mark_sidecar_verified_sobrescreve_valor_muito_a_frente_do_relogio(tmp_path):
+    target, _sidecar, _ = _sidecar_payload(tmp_path)
+    now = dt.datetime(2026, 12, 18, 7, 30, tzinfo=dt.UTC)
+    future = now + dt.timedelta(days=30)
+    near = now + dt.timedelta(hours=12)
+
+    assert mark_sidecar_verified(target, verified_at=future) is True
+    # relógio corrigido: o valor gravado está a mais de 1 dia à frente, vale o novo
+    assert mark_sidecar_verified(target, verified_at=now) is True
+    assert read_sidecar_verified_at(target) == now
+    # dentro da tolerância de 1 dia, continua só avançando
+    assert mark_sidecar_verified(target, verified_at=near) is True
+    assert mark_sidecar_verified(target, verified_at=now) is False
+    assert read_sidecar_verified_at(target) == near
 
 
 def test_mark_sidecar_verified_sem_sidecar_ou_corrompido_nao_falha(tmp_path):

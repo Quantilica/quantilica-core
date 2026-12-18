@@ -960,6 +960,7 @@ def enrich_sidecar_source_meta(
         # mtime (and the permissions the atomic rewrite would reset) stay.
         with contextlib.suppress(OSError):
             os.utime(sidecar, ns=(original.st_atime_ns, original.st_mtime_ns))
+        with contextlib.suppress(OSError):
             os.chmod(sidecar, original.st_mode & 0o7777)
     return True
 
@@ -984,6 +985,9 @@ def read_sidecar_verified_at(target: str | Path) -> dt.datetime | None:
     return parse_remote_datetime(raw) if isinstance(raw, str) else None
 
 
+_VERIFIED_AT_MAX_SKEW = dt.timedelta(days=1)
+
+
 def mark_sidecar_verified(
     target: str | Path,
     *,
@@ -1002,7 +1006,9 @@ def mark_sidecar_verified(
     The payload is edited as raw JSON (every other key, known or not, stays as
     it was), rewritten atomically, and the sidecar keeps its mtime and
     permissions (its age is evidence: see :func:`trusted_sha256`). The value only
-    moves forward: an older ``verified_at`` never replaces a newer one.
+    moves forward: an older ``verified_at`` never replaces a newer one, unless the
+    recorded one is more than a day ahead of the clock (then it is invalid and is
+    overwritten).
 
     Args:
         target: Path of the artifact (the sidecar is ``<target>.manifest.json``).
@@ -1024,7 +1030,13 @@ def mark_sidecar_verified(
         moment = moment.replace(tzinfo=dt.UTC)
     recorded = payload.get(VERIFIED_AT_KEY)
     recorded_dt = parse_remote_datetime(recorded) if isinstance(recorded, str) else None
-    if recorded_dt is not None and recorded_dt >= moment:
+    # Um valor gravado muito à frente do relógio (relógio adiantado numa rodada
+    # anterior) é inválido: sobrescreve, senão o campo ficaria congelado.
+    if (
+        recorded_dt is not None
+        and recorded_dt >= moment
+        and recorded_dt - moment <= _VERIFIED_AT_MAX_SKEW
+    ):
         return False
     payload[VERIFIED_AT_KEY] = isoformat_utc(moment)
     try:
@@ -1038,6 +1050,7 @@ def mark_sidecar_verified(
     if original is not None:
         with contextlib.suppress(OSError):
             os.utime(sidecar, ns=(original.st_atime_ns, original.st_mtime_ns))
+        with contextlib.suppress(OSError):
             os.chmod(sidecar, original.st_mode & 0o7777)
     return True
 
