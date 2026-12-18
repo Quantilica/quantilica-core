@@ -964,6 +964,84 @@ def enrich_sidecar_source_meta(
     return True
 
 
+VERIFIED_AT_KEY = "verified_at"
+"""Sidecar key: when a download last confirmed the recorded content is current."""
+
+
+def read_sidecar_verified_at(target: str | Path) -> dt.datetime | None:
+    """Read the ``verified_at`` of ``<target>.manifest.json`` (aware, UTC).
+
+    Returns ``None`` when the sidecar is missing, unreadable, not a JSON object,
+    or has no valid ``verified_at``.
+    """
+    try:
+        payload = json.loads(manifest_sidecar_path(target).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    raw = payload.get(VERIFIED_AT_KEY)
+    return parse_remote_datetime(raw) if isinstance(raw, str) else None
+
+
+def mark_sidecar_verified(
+    target: str | Path,
+    *,
+    verified_at: dt.datetime | None = None,
+) -> bool:
+    """Record in the sidecar that a download just confirmed the content is current.
+
+    When a download brings the same bytes the sidecar already describes, no new
+    version is created and nothing about the recorded capture changes
+    (``fetched_at``, ``sha256``, ``size_bytes``, ``source_meta``...). Without a
+    trace of that confirmation, whoever plans the next run (see
+    ``workers.ingest.plan``) cannot tell "checked now" from "not checked for
+    weeks" and downloads the same bytes again. This writes ``verified_at``
+    (ISO 8601 UTC), the time of the last confirmation.
+
+    The payload is edited as raw JSON (every other key, known or not, stays as
+    it was), rewritten atomically, and the sidecar keeps its mtime and
+    permissions (its age is evidence: see :func:`trusted_sha256`). The value only
+    moves forward: an older ``verified_at`` never replaces a newer one.
+
+    Args:
+        target: Path of the artifact (the sidecar is ``<target>.manifest.json``).
+        verified_at: When the content was confirmed (default: now). Naive is UTC.
+
+    Returns:
+        bool: ``True`` when the sidecar was rewritten; ``False`` when there was
+        no usable sidecar (missing, corrupt, not an object) or nothing to move.
+    """
+    sidecar = manifest_sidecar_path(target)
+    try:
+        payload = json.loads(sidecar.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    moment = verified_at or dt.datetime.now(dt.UTC)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=dt.UTC)
+    recorded = payload.get(VERIFIED_AT_KEY)
+    recorded_dt = parse_remote_datetime(recorded) if isinstance(recorded, str) else None
+    if recorded_dt is not None and recorded_dt >= moment:
+        return False
+    payload[VERIFIED_AT_KEY] = isoformat_utc(moment)
+    try:
+        original = sidecar.stat()
+    except OSError:
+        original = None
+    write_text_atomic(
+        sidecar,
+        json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True),
+    )
+    if original is not None:
+        with contextlib.suppress(OSError):
+            os.utime(sidecar, ns=(original.st_atime_ns, original.st_mtime_ns))
+            os.chmod(sidecar, original.st_mode & 0o7777)
+    return True
+
+
 # Sources whose date a legacy (unlabelled) sidecar can be assumed to hold: it was
 # written from a server header or an MDTM. A lower-precision source (``list``,
 # ``nome``...) with the same instant must not relabel it.

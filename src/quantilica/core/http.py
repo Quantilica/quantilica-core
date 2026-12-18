@@ -46,6 +46,7 @@ from .manifests import (
     has_source_metadata,
     manifest_matches_remote,
     manifest_sidecar_path,
+    mark_sidecar_verified,
     parse_remote_datetime,
     write_manifest_sidecar,
 )
@@ -1748,6 +1749,7 @@ class HttpClient:
                             modified_source=modified_source,
                             logger=self.logger,
                         )
+                        _mark_verified(existing, self.logger)
                         return existing
 
                 temp_path.replace(target)
@@ -3083,6 +3085,19 @@ def _enrich_sidecar(
         # The atomic write raises StorageError (not OSError) on a read-only disk
         # or ENOSPC; a hit that returns early must never become fatal for it.
         logger.warning(f"Could not enrich the sidecar of {target.name}: {exc}")
+
+
+def _mark_verified(target: Path, logger: logging.Logger) -> None:
+    """CAS hit: record that this download confirmed the kept version is current.
+
+    No new version exists, so the sidecar's ``fetched_at`` stays; ``verified_at``
+    is what tells a later planner the URL was observed now. Never fails the
+    download.
+    """
+    try:
+        mark_sidecar_verified(target)
+    except Exception as exc:
+        logger.warning(f"Could not record the verification of {target.name}: {exc}")
 
 
 def _enrich_sidecar_from_head(

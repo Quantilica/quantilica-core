@@ -1,3 +1,4 @@
+import datetime as dt
 import json
 import os
 from dataclasses import replace
@@ -15,7 +16,9 @@ from quantilica.core.manifests import (
     QualitySignals,
     RunManifest,
     SourceMetadata,
+    mark_sidecar_verified,
     read_manifest_sidecar,
+    read_sidecar_verified_at,
     trusted_sha256,
     write_manifest_sidecar,
 )
@@ -480,4 +483,67 @@ def test_manifest_matches_remote_rule():
     assert not manifest_matches_remote(manifest, remote_size=None, remote_modified=same)
     assert manifest_matches_remote(
         manifest, remote_size=None, remote_modified=same, check_size=False
+    )
+
+
+def _sidecar_payload(tmp_path):
+    target = tmp_path / "dado@20261101.csv"
+    target.write_bytes(b"abc")
+    sidecar = tmp_path / "dado@20261101.csv.manifest.json"
+    payload = {
+        "sha256": sha256_bytes(b"abc"),
+        "size_bytes": 3,
+        "fetched_at": "2026-11-01T10:00:00Z",
+        "url": "https://example.test/dado.csv",
+        "chave_desconhecida": {"a": 1},
+    }
+    sidecar.write_text(json.dumps(payload), encoding="utf-8")
+    return target, sidecar, payload
+
+
+def test_mark_sidecar_verified_grava_so_verified_at_e_guarda_mtime(tmp_path):
+    target, sidecar, payload = _sidecar_payload(tmp_path)
+    os.chmod(sidecar, 0o640)
+    os.utime(sidecar, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    when = dt.datetime(2026, 12, 18, 7, 30, tzinfo=dt.UTC)
+
+    assert mark_sidecar_verified(target, verified_at=when) is True
+
+    after = json.loads(sidecar.read_text(encoding="utf-8"))
+    assert after.pop("verified_at") == "2026-12-18T07:30:00Z"
+    assert after == payload  # fetched_at, sha256 e chaves desconhecidas intactos
+    assert sidecar.stat().st_mtime_ns == 1_700_000_000_000_000_000
+    assert sidecar.stat().st_mode & 0o777 == 0o640
+    assert read_sidecar_verified_at(target) == when
+
+
+def test_mark_sidecar_verified_so_avanca(tmp_path):
+    target, _sidecar, _ = _sidecar_payload(tmp_path)
+    newer = dt.datetime(2026, 12, 18, 7, 30, tzinfo=dt.UTC)
+    older = dt.datetime(2026, 12, 10, 7, 30, tzinfo=dt.UTC)
+
+    assert mark_sidecar_verified(target, verified_at=newer) is True
+    assert mark_sidecar_verified(target, verified_at=older) is False
+    assert mark_sidecar_verified(target, verified_at=newer) is False
+    assert read_sidecar_verified_at(target) == newer
+
+
+def test_mark_sidecar_verified_sem_sidecar_ou_corrompido_nao_falha(tmp_path):
+    target = tmp_path / "x@20261101.csv"
+    target.write_bytes(b"x")
+    assert mark_sidecar_verified(target) is False
+    assert read_sidecar_verified_at(target) is None
+
+    (tmp_path / "x@20261101.csv.manifest.json").write_text("[1, 2]", encoding="utf-8")
+    assert mark_sidecar_verified(target) is False
+    (tmp_path / "x@20261101.csv.manifest.json").write_text("{", encoding="utf-8")
+    assert mark_sidecar_verified(target) is False
+    assert read_sidecar_verified_at(target) is None
+
+
+def test_mark_sidecar_verified_data_ingenua_vale_utc(tmp_path):
+    target, _sidecar, _ = _sidecar_payload(tmp_path)
+    mark_sidecar_verified(target, verified_at=dt.datetime(2026, 12, 18, 7, 0))
+    assert read_sidecar_verified_at(target) == dt.datetime(
+        2026, 12, 18, 7, 0, tzinfo=dt.UTC
     )

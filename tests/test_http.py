@@ -1,6 +1,8 @@
 import asyncio
+import datetime as dt
 import hashlib
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -1087,6 +1089,79 @@ def test_download_with_manifest_cas_sha256_deduplication(tmp_path):
     assert out == existing, "Should return existing file with matching SHA-256"
     assert not target.exists(), "New timestamped file should not be created"
     assert existing.read_bytes() == content
+
+
+def test_cas_sha256_registra_verified_at_no_sidecar_existente(tmp_path):
+    """Conteúdo idêntico: nenhuma versão nova, mas o sidecar vigente ganha
+    ``verified_at`` (o que o planejador lê para não baixar de novo)."""
+    content = b"conteudo identico ao vigente"
+    existing = tmp_path / "dataset" / "data@20261102.csv"
+    existing.parent.mkdir(parents=True)
+    existing.write_bytes(content)
+    sidecar = existing.with_name(f"{existing.name}.manifest.json")
+    original = {
+        "sha256": hashlib.sha256(content).hexdigest(),
+        "size_bytes": len(content),
+        "source_id": "loterias",
+        "dataset_id": "concursos",
+        "url": "https://example.test/data.csv",
+        "fetched_at": "2026-11-02T10:00:00Z",
+        "producer": "loterias",
+    }
+    sidecar.write_text(json.dumps(original), encoding="utf-8")
+    os.utime(sidecar, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    target = tmp_path / "dataset" / "data@20261218.csv"
+
+    client = HttpClient(
+        attempts=1,
+        transport=httpx2.MockTransport(_download_handler_factory(content)),
+    )
+    out = client.download_with_manifest(
+        "https://example.test/data.csv",
+        target,
+        source_id="loterias",
+        dataset_id="concursos",
+        producer="loterias",
+        deduplicate_by_sha256=True,
+    )
+
+    assert out == existing
+    assert not target.exists()
+    after = json.loads(sidecar.read_text(encoding="utf-8"))
+    verified = after.pop("verified_at")
+    assert dt.datetime.fromisoformat(verified.replace("Z", "+00:00")) > dt.datetime(
+        2026, 12, 1, tzinfo=dt.UTC
+    )
+    for key, value in original.items():  # a captura registrada não muda
+        assert after[key] == value
+    assert sidecar.stat().st_mtime_ns == 1_700_000_000_000_000_000
+
+
+def test_cas_sha256_sem_sidecar_vigente_nao_falha_nem_cria_sidecar(tmp_path):
+    content = b"legado sem manifesto"
+    existing = tmp_path / "dataset" / "data@20261102.csv"
+    existing.parent.mkdir(parents=True)
+    existing.write_bytes(content)
+    # Sem manifesto, o arquivo só casa se não tiver carimbo; com carimbo não casa.
+    legado = tmp_path / "dataset" / "data.csv"
+    existing.rename(legado)
+    target = tmp_path / "dataset" / "data@20261218.csv"
+
+    client = HttpClient(
+        attempts=1,
+        transport=httpx2.MockTransport(_download_handler_factory(content)),
+    )
+    out = client.download_with_manifest(
+        "https://example.test/data.csv",
+        target,
+        source_id="loterias",
+        dataset_id="concursos",
+        producer="loterias",
+        deduplicate_by_sha256=True,
+    )
+
+    assert out == legado
+    assert not legado.with_name("data.csv.manifest.json").exists()
 
 
 def test_download_with_manifest_cas_sha256_no_match_creates_new(tmp_path):
