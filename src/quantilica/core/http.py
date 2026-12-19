@@ -38,6 +38,7 @@ from .files import (
 )
 from .logging import bind_context, get_logger, log_step
 from .manifests import (
+    MANIFEST_SIDECAR_SUFFIX,
     DownloadManifest,
     ModifiedSource,
     SourceMetadata,
@@ -1306,6 +1307,13 @@ class HttpClient:
         preventing creation of a new timestamped version when content is
         unchanged. This implements the "remote_only + CAS sha256" policy
         for A7 sources (dynamic exports without reliable HTTP metadata).
+        The kept version's sidecar records that the download confirmed it
+        (``verified_at``). When that sidecar describes another address than the
+        one the server finally answered from (the source renamed the file and
+        redirects the old name), the newest sibling sidecar that does (same
+        logical key and extension, same ``sha256``) records it too, because a
+        planner looks the confirmation up by the final address. Only that one
+        sibling is written, and failing to write it never fails the download.
 
         The provenance sidecar written after a successful GET always records
         the headers captured from the GET stream itself (``ETag`` /
@@ -1750,6 +1758,12 @@ class HttpClient:
                             logger=self.logger,
                         )
                         _mark_verified(existing, self.logger)
+                        _mark_verified_sibling_for_url(
+                            existing,
+                            outcome["sha256"],
+                            outcome.get("final_url", url),
+                            self.logger,
+                        )
                         return existing
 
                 temp_path.replace(target)
@@ -3098,6 +3112,110 @@ def _mark_verified(target: Path, logger: logging.Logger) -> None:
         mark_sidecar_verified(target)
     except Exception as exc:
         logger.warning(f"Could not record the verification of {target.name}: {exc}")
+
+
+_UNDATED = dt.datetime.min.replace(tzinfo=dt.UTC)
+"""Ranks a sidecar without a usable ``fetched_at`` below every dated one."""
+
+
+def _read_sidecar(sidecar: Path) -> dict[str, Any]:
+    """A sidecar's payload (empty when missing, unreadable or not an object)."""
+    try:
+        payload = json.loads(sidecar.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _sidecar_describes(payload: Mapping[str, Any], sha256: str, url: str) -> bool:
+    """Whether a sidecar payload records the content ``sha256`` for ``url``.
+
+    ``url`` is matched against the sidecar's ``url`` (the final one of that
+    capture) and its ``source_meta.requested_url``: the identity a planner uses
+    to look a confirmation up.
+    """
+    if payload.get("sha256") != sha256:
+        return False
+    source_meta = payload.get("source_meta")
+    requested = (
+        source_meta.get("requested_url") if isinstance(source_meta, dict) else None
+    )
+    return url in (payload.get("url"), requested)
+
+
+def _newest_sibling_describing(kept: Path, sha256: str, url: str) -> Path | None:
+    """The newest sibling of ``kept`` whose sidecar records ``sha256`` for ``url``.
+
+    A sibling shares the directory, the logical key (``file_key``) and the
+    extension with ``kept``: the other versions of the same file, whether or not
+    their data is still there. Newest is by ``fetched_at`` (a sidecar without a
+    usable date ranks last), then by name.
+    """
+    from .lake import file_key
+
+    base_key, ext = file_key(kept), kept.suffix.lower()
+    suffix = MANIFEST_SIDECAR_SUFFIX
+    newest: tuple[dt.datetime, str] | None = None
+    with os.scandir(kept.parent) as entries:
+        for entry in entries:
+            name = entry.name
+            # The logical key is a prefix of the name: cut on it, and on the
+            # extension, before computing the key or reading any JSON (a folder
+            # may hold thousands of files and this runs for every identical
+            # download).
+            if not (name.startswith(base_key) and name.endswith(suffix)):
+                continue
+            data_name = name[: -len(suffix)]
+            if Path(data_name).suffix.lower() != ext:
+                continue
+            if file_key(data_name) != base_key:
+                continue
+            payload = _read_sidecar(kept.parent / name)
+            if not _sidecar_describes(payload, sha256, url):
+                continue
+            fetched = payload.get("fetched_at")
+            moment = (
+                parse_remote_datetime(fetched) if isinstance(fetched, str) else None
+            )
+            rank = (moment or _UNDATED, data_name)
+            if newest is None or rank > newest:
+                newest = rank
+    return kept.parent / newest[1] if newest is not None else None
+
+
+def _mark_verified_sibling_for_url(
+    kept: Path, sha256: str, url: str, logger: logging.Logger
+) -> None:
+    """CAS hit: the confirmation also reaches the sibling that describes ``url``.
+
+    The kept version may have been fetched from another address (the source
+    renamed the file and now redirects the old name): its sidecar keeps the URL of
+    that capture, while a planner looks the confirmation up in the sidecar whose
+    ``url`` (or ``source_meta.requested_url``) is the one it sees now, the final
+    one. When the kept sidecar does not describe ``url``, the newest sibling that
+    does, with the same ``sha256`` as the content just downloaded, gets
+    ``verified_at`` too. Only that one (the others would be writes nobody reads),
+    and never one with other content. Never fails the download.
+    """
+    sibling: Path | None = None
+    try:
+        if _sidecar_describes(_read_sidecar(manifest_sidecar_path(kept)), sha256, url):
+            return
+        sibling = _newest_sibling_describing(kept, sha256, url)
+        if sibling is None:
+            logger.info(
+                f"Neither {kept.name} nor its siblings record this content for "
+                f"{url}: a planner that looks the confirmation up by that address "
+                "will not find it"
+            )
+        elif mark_sidecar_verified(sibling):
+            logger.debug(
+                f"Recorded the verification in {sibling.name}, the sibling of "
+                f"{kept.name} that describes {url}"
+            )
+    except Exception as exc:
+        what = sibling.name if sibling is not None else f"a sibling of {kept.name}"
+        logger.warning(f"Could not record the verification of {what}: {exc}")
 
 
 def _enrich_sidecar_from_head(

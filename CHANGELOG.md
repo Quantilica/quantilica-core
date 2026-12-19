@@ -7,6 +7,10 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Corrigido
+
+- **Download idêntico confirma também o sidecar que descreve o endereço final.** Com `deduplicate_by_sha256=True`, quando o conteúdo baixado é igual ao da versão guardada, só o sidecar dessa versão ganhava o `verified_at`. Se a fonte renomeou o arquivo e o nome antigo agora redireciona para o novo, esse sidecar guarda o endereço de antes: quem planeja a coleta seguinte procura a confirmação pelo endereço final da resposta, não a achava e baixava os mesmos bytes a cada rodada. Agora, quando o sidecar da versão guardada não descreve o endereço final (nem em `url` nem em `source_meta.requested_url`), o sidecar irmão mais recente que o descreve (mesma chave lógica, mesma extensão e mesmo `sha256`) ganha o `verified_at` também. É só um irmão, e só com o conteúdo que acabou de ser baixado: sidecar de outro conteúdo nunca é carimbado. Se o sidecar da versão guardada já descreve o endereço, nada a mais é gravado; se nenhum irmão o descreve, o caso fica numa linha de log (`INFO`). Falha ao gravar o irmão nunca derruba o download.
+
 ## [0.37.0] - 2026-12-18
 
 ### Adicionado
