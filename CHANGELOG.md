@@ -7,6 +7,10 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Adicionado
+
+- **Legenda da seção `Variáveis` derivada do contrato.** `quantilica.core.docs.gerar_legenda_variaveis(contrato)` devolve um texto curto, em português, que explica a tabela de um dataset tipado: o que são `Coluna no lake` e `Na fonte` (inclusive quando a fonte mudou de nome ao longo do tempo), o que o `Tipo` declarado significa (o valor é convertido na carga), quando um valor vira nulo (campo vazio, sentinelas do contrato e valor que não converte, contado no rodapé do Parquet, com falha da carga acima do limite do contrato), a `Unidade / códigos` (só quando o contrato declara alguma) e o `Período`. `atualizar_variaveis(pagina, tabela, legenda=...)` põe o texto logo abaixo do título da seção, entre os marcadores `LEGENDA_INICIO` e `LEGENDA_FIM`: troca o bloco se ele já existe e não mexe na introdução escrita à mão nem na tabela. Sem `legenda` (o padrão) nada muda, e `check_fetcher_docs` continua conferindo só a tabela.
+
 ## [0.37.0] - 2026-12-18
 
 ### Adicionado

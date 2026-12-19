@@ -147,6 +147,8 @@ from quantilica.core.lake_profile import (
 
 __all__ = [
     "FICHA_MARKER",
+    "LEGENDA_FIM",
+    "LEGENDA_INICIO",
     "LAKE_ESTADOS",
     "REQUIRED_SECTIONS",
     "TIPOS_LEGIVEIS",
@@ -159,6 +161,7 @@ __all__ = [
     "atualizar_variaveis",
     "check_fetcher_docs",
     "contratos_do_repositorio",
+    "gerar_legenda_variaveis",
     "gerar_tabela_variaveis",
     "ler_contratos",
     "parse_dataset_page",
@@ -171,6 +174,8 @@ __all__ = [
 ]
 
 FICHA_MARKER = "<!-- gerado:ficha -->"
+LEGENDA_INICIO = "<!-- gerado:legenda-variaveis -->"
+LEGENDA_FIM = "<!-- /gerado:legenda-variaveis -->"
 LAKE_ESTADOS = ("convertido", "parcial", "so-bruto", "catalogado")
 REQUIRED_SECTIONS = (
     "Resumo",
@@ -1095,6 +1100,60 @@ def gerar_tabela_variaveis(
     return "\n".join(lines)
 
 
+def gerar_legenda_variaveis(contrato: ContratoColunas) -> str:
+    """Texto curto que explica a tabela ``Variáveis`` de um dataset tipado.
+
+    Descreve, em português, o que cada coluna da tabela quer dizer para quem lê o
+    lake: o nome gravado e o nome na fonte, o tipo declarado no contrato (que é
+    convertido na carga), os nulos (campo vazio, sentinelas do contrato e valor que
+    não converte), a unidade e o período. A frase da unidade só entra quando o
+    contrato declara alguma; a das datas, quando há coluna de data ou de hora.
+    O texto é determinístico: depende só do contrato. Vai entre
+    :data:`LEGENDA_INICIO` e :data:`LEGENDA_FIM` (ver :func:`atualizar_variaveis`).
+    """
+    tem_unidade = any(c.unidade for c in contrato.colunas)
+    tem_data = any(
+        c.tipo_legivel in ("data", "data e hora", "hora") for c in contrato.colunas
+    )
+    tem_varias_fontes = any(len(c.nome_na_fonte) > 1 for c in contrato.colunas)
+    linhas = [
+        "Cada linha é uma coluna do Parquet do lake, na ordem do arquivo.",
+        "",
+        "- **Coluna no lake**: o nome gravado no arquivo, já padronizado. "
+        "**Na fonte**: o cabeçalho com que a fonte publica a coluna"
+        + (
+            "; quando há mais de um, a fonte mudou o nome ao longo do tempo e todos "
+            "levam à mesma coluna do lake."
+            if tem_varias_fontes
+            else "."
+        ),
+        "- **Tipo**: o tipo declarado no contrato de colunas. O valor é convertido na "
+        "carga e gravado já com esse tipo (`texto`, `inteiro`, `decimal`, `número`, "
+        "`data`, `data e hora`, `hora` ou `lógico`); `decimal` guarda o valor exato, "
+        "sem arredondamento de ponto flutuante."
+        + (
+            " As datas e horas são lidas no formato da fonte e gravadas no padrão "
+            "do lake."
+            if tem_data
+            else ""
+        ),
+        "- **Nulos**: o campo vazio e os marcadores de ausência que o contrato declara "
+        "(as sentinelas) viram nulo. O valor que não converte ao tipo "
+        "também vira nulo e é contado no rodapé do Parquet; se passa do limite do "
+        "contrato, a carga falha em vez de gravar dado ruim.",
+    ]
+    if tem_unidade:
+        linhas.append(
+            "- **Unidade / códigos**: a unidade de medida da coluna ou o significado "
+            "dos códigos; `—` quando o contrato não informa."
+        )
+    linhas.append(
+        "- **Período**: o primeiro e o último período, nas partições do lake, em que a "
+        "coluna aparece; `—` quando o dataset não tem partição de período."
+    )
+    return "\n".join(linhas)
+
+
 def _section_span(lines: list[str], title: str) -> tuple[int, int] | None:
     """``(linha do título, fim exclusivo)`` da seção ``## title``."""
     start: int | None = None
@@ -1114,13 +1173,46 @@ def _section_span(lines: list[str], title: str) -> tuple[int, int] | None:
     return None if start is None else (start, len(lines))
 
 
-def atualizar_variaveis(pagina_md: str, tabela: str) -> str:
+def atualizar_variaveis(pagina_md: str, tabela: str, legenda: str | None = None) -> str:
     """Troca a tabela sob ``## Variáveis`` por ``tabela``, preservando o resto.
 
     O texto livre antes e depois da tabela, as outras seções e a quebra final da
     página ficam como estão. Sem tabela "Coluna no lake" na seção, ``tabela`` entra
     no fim da seção. Levanta :class:`DocFormatError` se a página não tem a seção.
+
+    Com ``legenda`` (:func:`gerar_legenda_variaveis`), o texto entra logo abaixo do
+    título da seção, entre :data:`LEGENDA_INICIO` e :data:`LEGENDA_FIM`: a página que
+    já tem o bloco o troca, e a que não tem o ganha, sem mexer na introdução escrita
+    à mão. Sem ``legenda`` (o padrão) o bloco, se existir, fica como está.
     """
+    texto = _atualizar_tabela_variaveis(pagina_md, tabela)
+    return texto if legenda is None else _aplicar_legenda(texto, legenda)
+
+
+def _aplicar_legenda(pagina_md: str, legenda: str) -> str:
+    lines = pagina_md.split("\n")
+    span = _section_span(lines, "Variáveis")
+    if span is None:  # pragma: no cover - a tabela já exigiu a seção
+        raise DocFormatError(["a página não tem a seção '## Variáveis'"])
+    start, end = span
+    bloco = [LEGENDA_INICIO, "", *legenda.strip("\n").split("\n"), "", LEGENDA_FIM]
+    ini = next(
+        (i for i in range(start + 1, end) if lines[i].strip() == LEGENDA_INICIO), None
+    )
+    if ini is not None:
+        fim = next(
+            (i for i in range(ini + 1, end) if lines[i].strip() == LEGENDA_FIM), None
+        )
+        if fim is None:
+            raise DocFormatError([f"marcador {LEGENDA_FIM} ausente na seção Variáveis"])
+        return "\n".join([*lines[:ini], *bloco, *lines[fim + 1 :]])
+    resto = lines[start + 1 :]
+    if resto and resto[0].strip():
+        resto.insert(0, "")
+    return "\n".join([*lines[: start + 1], "", *bloco, *resto])
+
+
+def _atualizar_tabela_variaveis(pagina_md: str, tabela: str) -> str:
     lines = pagina_md.split("\n")
     span = _section_span(lines, "Variáveis")
     if span is None:
