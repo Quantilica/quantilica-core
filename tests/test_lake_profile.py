@@ -654,6 +654,209 @@ def test_mensal_por_membro_rodape_inconsistente(
         profile_from_lake(tmp_path, "alfa", "d")
 
 
+# --- período do membro (campo ``period``), sem coluna ``mes`` -------------------
+
+
+def write_period(
+    base: Path,
+    rel: str,
+    members: dict[str, dict],
+    columns: dict[str, list],
+    *,
+    version: str | None = "1",
+) -> Path:
+    """Agrupado sem coluna de membro: o mês vem do campo ``period`` da entrada."""
+    path = base / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    meta = {"quantilica.members": json.dumps(members)}
+    if version is not None:
+        meta["quantilica.member_period"] = version
+    pq.write_table(pa.table(columns).replace_schema_metadata(meta), path)
+    return path
+
+
+def _sigtap(tmp_path: Path, version: str | None = "1") -> Path:
+    """Grupo anual do SIGTAP: ``competencia`` é dado (date), não há ``mes``."""
+    from datetime import date
+
+    base = tmp_path / "alfa" / "sigtap"
+    write_period(
+        base,
+        "ano=2024/rl_x.parquet",
+        {
+            "a": entry(3, {"v": 2, "competencia": 0}, period="2024-01"),
+            "b": entry(2, {"v": 0, "competencia": 0}, period="2024-02"),
+            "c": entry(2, {"v": 1, "competencia": 0}, period="2024-03"),
+        },
+        {
+            "v": [1, None, None, 4, 5, None, 7],
+            "competencia": [date(2024, 1, 1)] * 3
+            + [date(2024, 2, 1)] * 2
+            + [date(2024, 3, 1)] * 2,
+        },
+        version=version,
+    )
+    return base
+
+
+def test_period_do_membro_define_perfil_mensal_sem_coluna_mes(tmp_path: Path) -> None:
+    _sigtap(tmp_path)
+    res = profile_from_lake(tmp_path, "alfa", "sigtap")
+    assert res.perfil["granularidade"] == "mensal"
+    assert res.perfil["periodos"] == ["2024-01", "2024-02", "2024-03"]
+    assert res.perfil["linhas"] == [3, 2, 2]
+    assert res.perfil["colunas"]["v"] == {"nulos": [2, 0, 1]}
+    # competencia é dado: continua no perfil, e não há coluna mes
+    assert res.perfil["colunas"]["competencia"] == {"nulos": [0, 0, 0]}
+    assert "mes" not in res.perfil["colunas"]
+    assert set(res.perfil) == {
+        "versao",
+        "granularidade",
+        "periodos",
+        "linhas",
+        "colunas",
+    }
+    assert res.perfil["versao"] == 1
+    assert res.perfil_sha256 == perfil_sha256(res.perfil)
+
+
+def test_period_do_membro_igual_ao_mes_de_membro(tmp_path: Path) -> None:
+    """O mesmo lake com ``mes`` (coluna de membro) ou com ``period``: perfil igual."""
+    legado = tmp_path / "legado"
+    novo = tmp_path / "novo"
+    cols = {"v": [1, None, 3, None, None]}
+    write_grouped(
+        legado / "alfa" / "d",
+        "ano=2024/a.parquet",
+        {
+            "a": entry(2, {"v": 1}, mes="01"),
+            "b": entry(3, {"v": 2}, mes="02"),
+        },
+        {**cols, "mes": ["01", "01", "02", "02", "02"]},
+        member_columns=["mes"],
+    )
+    write_period(
+        novo / "alfa" / "d",
+        "ano=2024/a.parquet",
+        {
+            "a": entry(2, {"v": 1}, period="2024-01"),
+            "b": entry(3, {"v": 2}, period="2024-02"),
+        },
+        cols,
+    )
+    a = profile_from_lake(legado, "alfa", "d")
+    b = profile_from_lake(novo, "alfa", "d")
+    assert a.perfil == b.perfil
+    assert a.perfil_sha256 == b.perfil_sha256
+
+
+def test_period_sem_versao_no_rodape_e_lido(tmp_path: Path) -> None:
+    _sigtap(tmp_path, version=None)
+    res = profile_from_lake(tmp_path, "alfa", "sigtap")
+    assert res.perfil["periodos"] == ["2024-01", "2024-02", "2024-03"]
+
+
+def test_period_e_mes_concordantes_valem(tmp_path: Path) -> None:
+    write_grouped(
+        tmp_path / "alfa" / "d",
+        "ano=2024/a.parquet",
+        {"a": entry(2, {"v": 0}, mes="05", period="2024-05")},
+        {"v": [1, 2], "mes": ["05", "05"]},
+        member_columns=["mes"],
+    )
+    res = profile_from_lake(tmp_path, "alfa", "d")
+    assert res.perfil["periodos"] == ["2024-05"]
+
+
+def test_period_de_varios_anos_e_membros_do_mesmo_mes(tmp_path: Path) -> None:
+    base = tmp_path / "alfa" / "d"
+    write_period(
+        base,
+        "ano=2023/a.parquet",
+        {
+            "a": entry(2, {"v": 1}, period="2023-12"),
+            "b": entry(1, {"v": 0}, period="2023-12"),
+        },
+        {"v": [1, None, 3]},
+    )
+    write_period(
+        base,
+        "ano=2024/a.parquet",
+        {"a": entry(1, {"v": 0}, period="2024-01")},
+        {"v": [4]},
+    )
+    res = profile_from_lake(tmp_path, "alfa", "d")
+    assert res.perfil["periodos"] == ["2023-12", "2024-01"]
+    assert res.perfil["linhas"] == [3, 1]
+    assert res.perfil["colunas"]["v"] == {"nulos": [1, 0]}
+
+
+@pytest.mark.parametrize(
+    ("members", "match"),
+    [
+        ({"a": entry(2, {"v": 0}, period="2023-05")}, "não é do ano 2024"),
+        ({"a": entry(2, {"v": 0}, period="2024-13")}, "period de membro inválido"),
+        ({"a": entry(2, {"v": 0}, period="202405")}, "period de membro inválido"),
+        ({"a": entry(2, {"v": 0}, period="2024-5")}, "period de membro inválido"),
+        ({"a": entry(2, {"v": 0}, period=202405)}, "period de membro inválido"),
+        ({"a": entry(2, {"v": 0}, period="2024-05", mes="06")}, "discordantes"),
+        (
+            {
+                "a": entry(1, {"v": 0}, period="2024-05"),
+                "b": entry(1, {"v": 0}),
+            },
+            "sem mes nem period",
+        ),
+        ({"a": entry(2, period="2024-05")}, "sem null_counts"),
+        ({"a": entry(5, {"v": 0}, period="2024-05")}, "somam 5"),
+    ],
+)
+def test_period_inconsistente_e_erro(tmp_path: Path, members: dict, match: str) -> None:
+    write_period(tmp_path / "alfa" / "d", "ano=2024/a.parquet", members, {"v": [1, 2]})
+    with pytest.raises(ValueError, match=match):
+        profile_from_lake(tmp_path, "alfa", "d")
+
+
+@pytest.mark.parametrize("versao", ["2", "99", "x", ""])
+def test_versao_desconhecida_do_period_e_erro(tmp_path: Path, versao: str) -> None:
+    _sigtap(tmp_path, version=versao)
+    with pytest.raises(ValueError, match="atualize o pacote"):
+        profile_from_lake(tmp_path, "alfa", "sigtap")
+
+
+def test_period_misturado_com_particao_mes_e_erro(tmp_path: Path) -> None:
+    base = _sigtap(tmp_path)
+    write(base, "ano=2025/mes=01/b.parquet", {"v": [1]})
+    with pytest.raises(ValueError, match="mista"):
+        profile_from_lake(tmp_path, "alfa", "sigtap")
+
+
+def test_period_com_marcador_anual_mes_zero_segue_anual(tmp_path: Path) -> None:
+    """Arquivo ``mes=0`` é anual: o ``period`` dos membros dele não vale."""
+    base = tmp_path / "alfa" / "d"
+    write_period(
+        base,
+        "ano=2024/mes=0/a.parquet",
+        {"a": entry(2, {"v": 0}, period="2024-05")},
+        {"v": [1, 2]},
+    )
+    res = profile_from_lake(tmp_path, "alfa", "d")
+    assert res.perfil["granularidade"] == "anual"
+    assert res.perfil["periodos"] == ["2024"]
+
+
+def test_arquivo_sem_period_nem_mes_segue_anual(tmp_path: Path) -> None:
+    write_period(
+        tmp_path / "alfa" / "d",
+        "ano=2024/a.parquet",
+        {"a": entry(2, {"v": 0})},
+        {"v": [1, 2]},
+        version=None,
+    )
+    res = profile_from_lake(tmp_path, "alfa", "d")
+    assert res.perfil["granularidade"] == "anual"
+
+
 def test_competencia_e_periodo_mensal(tmp_path: Path) -> None:
     base = tmp_path / "alfa" / "sigtap"
     write(base, "competencia=202401/a.parquet", {"v": [1, None]})

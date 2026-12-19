@@ -57,6 +57,20 @@ Regras de cálculo
   ``ValueError``. Misturar esse tipo de arquivo com arquivos ``ano=/mes=`` (ou com
   anuais) no mesmo dataset é granularidade mista (``ValueError``). Só o ``mes`` é
   lido do membro; nenhuma outra coluna de membro define período.
+- **Período do membro** (campo ``period``): o mês também pode vir de um campo da
+  entrada do membro, sem coluna no Parquet. A entrada de ``quantilica.members``
+  traz ``"period": "AAAA-MM"`` (``GroupMember(period=...)`` do
+  ``quantilica-analytics``) e o rodapé traz ``quantilica.member_period`` com a
+  versão do formato (``1``). Vale como o ``mes`` de membro, com as mesmas regras e
+  a mesma exatidão (linhas e ``null_counts`` por membro), e serve a datasets cujo
+  Parquet tem a competência como coluna de dados (``competencia``, ``date``) e
+  não tem a coluna ``mes``. O ano do ``period`` tem de ser o do ``ano=`` do
+  caminho; ``period`` e ``mes`` na mesma entrada têm de concordar; formato
+  diferente de ``AAAA-MM`` ou mês fora de 1-12 levanta ``ValueError``. Arquivos
+  antigos, só com ``mes`` (ou sem nenhum dos dois), seguem lidos como antes. Um
+  rodapé com versão de ``quantilica.member_period`` maior que a conhecida levanta
+  ``ValueError`` (atualize o ``quantilica-core``), em vez de devolver um perfil
+  anual enganoso.
 - ``linhas[i]`` é a soma de ``num_rows`` de todos os arquivos do período ``i``;
   ``nulos[i]`` de cada coluna é a soma dos ``null_count`` de todos os grupos de
   linhas de todos os arquivos do período.
@@ -114,6 +128,9 @@ from typing import Any, TypedDict
 __all__ = [
     "EXCLUDED_COLUMNS",
     "GRANULARIDADES",
+    "MEMBER_PERIOD_FIELD",
+    "MEMBER_PERIOD_VERSION",
+    "META_MEMBER_PERIOD",
     "DatasetSemPeriodoError",
     "PROFILE_VERSION",
     "LakeProfile",
@@ -136,6 +153,10 @@ _SUBPERIOD_KEYS = ("semestre", "trimestre", "mes", "dia")
 GRANULARIDADES = ("anual", "semestral", "trimestral", "mensal", "diaria")
 META_MEMBER_COLUMNS = "quantilica.member_columns"
 META_MEMBERS = "quantilica.members"
+META_MEMBER_PERIOD = "quantilica.member_period"
+MEMBER_PERIOD_VERSION = 1
+MEMBER_PERIOD_FIELD = "period"
+_PERIODO_MEMBRO = re.compile(r"([0-9]{4})-([0-9]{2})")
 _MENSAL_POR_MEMBRO = "mensal por membro"
 
 
@@ -385,8 +406,12 @@ def _file_stats(pq: Any, file: Path, ano: str | None = None) -> _FileStats:
         raw = kv.get(META_MEMBER_COLUMNS.encode(), b"[]")
         members = _member_columns(raw.decode(errors="replace"))
         if ano is not None:
+            _check_member_period_version(kv.get(META_MEMBER_PERIOD.encode()), file)
             months = _member_months(
-                _members_entries(kv.get(META_MEMBERS.encode())), meta.num_rows, file
+                _members_entries(kv.get(META_MEMBERS.encode())),
+                meta.num_rows,
+                file,
+                ano,
             )
             if months is not None:
                 monthly = _monthly_stats(pf, months, ano)
@@ -423,29 +448,76 @@ def _members_entries(raw: bytes | None) -> list[Mapping[str, Any]]:
     return [e for e in members.values() if isinstance(e, dict)]
 
 
-def _member_months(
-    entries: list[Mapping[str, Any]], num_rows: int, file: Path
-) -> dict[int, list[Mapping[str, Any]]] | None:
-    """Membros por mês (``{1..12: [entradas]}``), ou ``None`` sem ``mes``.
+def _check_member_period_version(raw: bytes | None, file: Path) -> None:
+    """Recusa o rodapé ``quantilica.member_period`` de versão que não se conhece."""
+    if raw is None:
+        return
+    texto = raw.decode(errors="replace")
+    if not _INTEIRO.fullmatch(texto) or int(texto) > MEMBER_PERIOD_VERSION:
+        raise ValueError(
+            f"{file} declara {META_MEMBER_PERIOD}={texto!r}, versão que este "
+            f"quantilica-core ({MEMBER_PERIOD_VERSION}) não conhece: atualize o "
+            "pacote"
+        )
 
-    ``None`` quando não há membros ou nenhum tem ``mes``. ``mes`` em só parte dos
-    membros, inválido, ``rows`` inválido, soma diferente do ``num_rows`` do
-    arquivo ou membro sem ``null_counts`` levantam ``ValueError``.
+
+def _entry_month(entry: Mapping[str, Any], ano: str, file: Path) -> int | None:
+    """Mês (1-12) de uma entrada de membro, ou ``None`` sem ``mes`` nem ``period``.
+
+    ``mes`` é a coluna de membro; ``period`` (``AAAA-MM``) é o campo de período do
+    membro. O ``period`` tem de ser do ano ``ano`` do caminho e, havendo os dois,
+    concordar com o ``mes``.
     """
-    with_mes = [e for e in entries if e.get("mes") is not None]
+    mes_raw = entry.get("mes")
+    period_raw = entry.get(MEMBER_PERIOD_FIELD)
+    mes = None
+    if mes_raw is not None:
+        mes = _month_number(mes_raw)
+        if mes is None:
+            raise ValueError(f"mes de membro inválido em {file}: {mes_raw!r}")
+    if period_raw is None:
+        return mes
+    achado = (
+        _PERIODO_MEMBRO.fullmatch(period_raw) if isinstance(period_raw, str) else None
+    )
+    if achado is None or not 1 <= int(achado.group(2)) <= 12:
+        raise ValueError(
+            f"period de membro inválido em {file}: {period_raw!r} (esperado AAAA-MM)"
+        )
+    if int(achado.group(1)) != int(ano):
+        raise ValueError(
+            f"period de membro {period_raw!r} em {file} não é do ano {ano} da partição"
+        )
+    mes_period = int(achado.group(2))
+    if mes is not None and mes != mes_period:
+        raise ValueError(
+            f"membro de {file} com mes {mes_raw!r} e period {period_raw!r} discordantes"
+        )
+    return mes_period
+
+
+def _member_months(
+    entries: list[Mapping[str, Any]], num_rows: int, file: Path, ano: str
+) -> dict[int, list[Mapping[str, Any]]] | None:
+    """Membros por mês (``{1..12: [entradas]}``), ou ``None`` sem mês nos membros.
+
+    O mês vem de ``mes`` ou de ``period`` (ver :func:`_entry_month`). ``None``
+    quando não há membros ou nenhum tem mês. Mês em só parte dos membros,
+    inválido, ``rows`` inválido, soma diferente do ``num_rows`` do arquivo ou
+    membro sem ``null_counts`` levantam ``ValueError``.
+    """
+    dated = [(e, _entry_month(e, ano, file)) for e in entries]
+    with_mes = [(e, m) for e, m in dated if m is not None]
     if not with_mes:
         return None
     if len(with_mes) != len(entries):
         raise ValueError(
-            f"membros sem mes em {file} ({len(with_mes)} de {len(entries)})"
+            f"membros sem mes nem period em {file} ({len(with_mes)} de {len(entries)})"
         )
     months: dict[int, list[Mapping[str, Any]]] = {}
     total = 0
-    for entry in with_mes:
-        mes = _month_number(entry["mes"])
+    for entry, mes in with_mes:
         rows = entry.get("rows")
-        if mes is None:
-            raise ValueError(f"mes de membro inválido em {file}: {entry['mes']!r}")
         if not isinstance(rows, int) or isinstance(rows, bool) or rows < 0:
             raise ValueError(f"rows de membro inválido em {file}: {rows!r}")
         if not isinstance(entry.get("null_counts"), dict):
