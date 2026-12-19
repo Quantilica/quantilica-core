@@ -513,7 +513,8 @@ def test_mark_sidecar_verified_grava_so_verified_at_e_guarda_mtime(tmp_path):
     assert after.pop("verified_at") == "2026-12-18T07:30:00Z"
     assert after == payload  # fetched_at, sha256 e chaves desconhecidas intactos
     assert sidecar.stat().st_mtime_ns == 1_700_000_000_000_000_000
-    assert sidecar.stat().st_mode & 0o777 == 0o640
+    if os.name != "nt":  # o Windows não guarda os bits de permissão do POSIX
+        assert sidecar.stat().st_mode & 0o777 == 0o640
     assert read_sidecar_verified_at(target) == when
 
 
