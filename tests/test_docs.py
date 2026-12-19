@@ -9,11 +9,14 @@ import polars as pl
 import pytest
 
 from quantilica.core.docs import (
+    LEGENDA_FIM,
+    LEGENDA_INICIO,
     DocFormatError,
     assert_fetcher_docs,
     atualizar_variaveis,
     check_fetcher_docs,
     contratos_do_repositorio,
+    gerar_legenda_variaveis,
     gerar_tabela_variaveis,
     ler_contratos,
     parse_dataset_page,
@@ -1205,3 +1208,62 @@ def test_contratos_por_argumento_e_assert(tmp_path: Path) -> None:
     ruim = make_docs(tmp_path / "b")
     with pytest.raises(AssertionError, match="Tipo"):
         assert_fetcher_docs(ruim, ["vendas"], "alfa", contratos=pasta)
+
+
+def test_legenda_descreve_o_contrato_tipado(tmp_path: Path) -> None:
+    contrato = contrato_de(CONTRATO, tmp_path, "vendas")
+    legenda = gerar_legenda_variaveis(contrato)
+    for trecho in (
+        "Coluna no lake",
+        "Na fonte",
+        "Tipo",
+        "Nulos",
+        "Período",
+        "sentinelas",
+    ):
+        assert trecho in legenda
+    assert "Unidade / códigos" in legenda  # o contrato declara unidade (R$)
+    assert "mudou o nome ao longo do tempo" in legenda  # id_venda tem duas fontes
+    assert gerar_legenda_variaveis(contrato) == legenda  # determinística
+    assert "|" not in legenda  # nunca parece uma segunda tabela
+
+    simples = contrato_de(
+        '[dataset]\nid = "s"\n\n[[coluna]]\nnome = "a"\ntipo = "string"\n'
+        'nome_na_fonte = ["A"]\ndescricao = "Texto."\n',
+        tmp_path,
+        "s",
+    )
+    curta = gerar_legenda_variaveis(simples)
+    assert "Unidade / códigos" not in curta
+    assert "mudou o nome" not in curta
+    assert "datas e horas" not in curta
+
+
+def test_atualizar_variaveis_com_legenda_insere_troca_e_preserva() -> None:
+    novo = atualizar_variaveis(PAGINA, TABELA, "Legenda 1.")
+    secao = novo.split("## Variáveis")[1].split("## No lake")[0]
+    assert secao.startswith(f"\n\n{LEGENDA_INICIO}\n\nLegenda 1.\n\n{LEGENDA_FIM}\n\n")
+    assert "Introdução livre sobre as colunas." in secao  # a intro manual fica
+    assert "Nota depois da tabela." in secao
+    assert "| `fica` | intacta |" in novo
+    assert atualizar_variaveis(novo, TABELA, "Legenda 1.") == novo  # idempotente
+    trocado = atualizar_variaveis(novo, TABELA, "Legenda 2.")
+    assert "Legenda 2." in trocado and "Legenda 1." not in trocado
+    assert trocado.count(LEGENDA_INICIO) == 1
+    # sem legenda o bloco existente fica como está
+    assert atualizar_variaveis(novo, TABELA) == novo
+
+
+def test_atualizar_variaveis_legenda_sem_marcador_final() -> None:
+    pagina = PAGINA.replace("## Variáveis\n", f"## Variáveis\n\n{LEGENDA_INICIO}\n", 1)
+    with pytest.raises(DocFormatError, match="marcador"):
+        atualizar_variaveis(pagina, TABELA, "x")
+
+
+def test_legenda_nao_quebra_o_dicionario_da_pagina() -> None:
+    novo = atualizar_variaveis(PAGINA, TABELA, gerar_legenda_variaveis_exemplo())
+    assert parse_variables_table(novo) == ["nova"]
+
+
+def gerar_legenda_variaveis_exemplo() -> str:
+    return "Cada linha é uma coluna.\n\n- **Tipo**: o tipo.\n- **Nulos**: vazio."
