@@ -70,7 +70,11 @@ Regras de cálculo
   antigos, só com ``mes`` (ou sem nenhum dos dois), seguem lidos como antes. Um
   rodapé com versão de ``quantilica.member_period`` maior que a conhecida levanta
   ``ValueError`` (atualize o ``quantilica-core``), em vez de devolver um perfil
-  anual enganoso.
+  anual enganoso. A recusa existe só em leitor que já conhece a chave
+  (``quantilica.member_period``): um ``quantilica-core`` anterior a esta versão
+  ignora a chave e o campo ``period`` e lê o grupo como perfil anual, sem erro nem
+  aviso. Quem grava ``period`` (``quantilica-analytics``) precisa subir o piso do
+  ``quantilica-core`` para a versão que traz a leitura do ``period``.
 - ``linhas[i]`` é a soma de ``num_rows`` de todos os arquivos do período ``i``;
   ``nulos[i]`` de cada coluna é a soma dos ``null_count`` de todos os grupos de
   linhas de todos os arquivos do período.
