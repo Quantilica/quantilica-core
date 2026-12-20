@@ -47,6 +47,7 @@ from .manifests import (
     has_source_metadata,
     manifest_matches_remote,
     manifest_sidecar_path,
+    mark_sidecar_url_confirmed,
     mark_sidecar_verified,
     parse_remote_datetime,
     write_manifest_sidecar,
@@ -3195,19 +3196,40 @@ def _mark_verified_sibling_for_url(
     one. When the kept sidecar does not describe ``url``, the newest sibling that
     does, with the same ``sha256`` as the content just downloaded, gets
     ``verified_at`` too. Only that one (the others would be writes nobody reads),
-    and never one with other content. Never fails the download.
+    and never one with other content.
+
+    When no sidecar of the file names ``url`` (the source published the same bytes
+    under a new address and no capture ever came from it), the sidecar of the kept
+    version gets ``url`` in ``confirmed_urls``, with the time of this confirmation
+    (:func:`~quantilica.core.manifests.mark_sidecar_url_confirmed`). Its ``url`` and
+    ``source_meta`` stay: they record which address captured the version. That
+    happens only when the kept sidecar records the content just downloaded
+    (``sha256``): a sidecar never claims bytes it does not describe. Never fails
+    the download.
     """
     sibling: Path | None = None
     try:
-        if _sidecar_describes(_read_sidecar(manifest_sidecar_path(kept)), sha256, url):
+        kept_payload = _read_sidecar(manifest_sidecar_path(kept))
+        if _sidecar_describes(kept_payload, sha256, url):
             return
         sibling = _newest_sibling_describing(kept, sha256, url)
         if sibling is None:
-            logger.info(
-                f"Neither {kept.name} nor its siblings record this content for "
-                f"{url}: a planner that looks the confirmation up by that address "
-                "will not find it"
-            )
+            # No capture of this file ever named the address: keep the history of
+            # the kept sidecar as it is and add the address to its confirmed ones.
+            if kept_payload.get("sha256") == sha256 and mark_sidecar_url_confirmed(
+                kept, url
+            ):
+                logger.debug(
+                    f"Recorded {url} as a confirmed address of {kept.name}, "
+                    "whose sidecar and siblings do not name it"
+                )
+            else:
+                logger.info(
+                    f"Neither {kept.name} nor its siblings record this content for "
+                    f"{url}, and {kept.name} could not take it as a confirmed "
+                    "address: a planner that looks the confirmation up by that "
+                    "address will not find it"
+                )
         elif mark_sidecar_verified(sibling):
             logger.debug(
                 f"Recorded the verification in {sibling.name}, the sibling of "

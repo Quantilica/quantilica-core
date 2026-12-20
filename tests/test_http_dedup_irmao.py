@@ -392,15 +392,22 @@ def test_cas_sha256_legado_sem_manifesto_nao_ganha_sidecar_e_o_irmao_e_carimbado
     assert _carimbo(irmao)
 
 
-def test_cas_sha256_sem_irmao_da_url_final_so_registra_uma_linha_informativa(
+def test_cas_sha256_sem_irmao_da_url_final_acrescenta_a_url_as_confirmadas(
     tmp_path, caplog
 ):
-    """Nenhum sidecar descreve a URL final: nada a carimbar além do mantido."""
+    """Nenhum sidecar descreve a URL final: o mantido a guarda em ``confirmed_urls``.
+
+    É o caso do endereço novo para conteúdo já guardado: o ``url`` e o
+    ``source_meta`` do mantido (quem capturou o quê) não mudam; os outros 14
+    sidecars ficam byte a byte.
+    """
     pasta = tmp_path / "ds"
     grupo = _grupo(pasta)
     sem_final = {nome: s for nome, s in grupo.items() if nome != "final"}
     grupo["final"].unlink()
     antes = _instantaneo(sem_final)
+    corpo_antes = json.loads(grupo["legado"].read_text(encoding="utf-8"))
+    inicio = dt.datetime.now(dt.UTC).replace(microsecond=0)
 
     with caplog.at_level(logging.INFO):
         mantido = _baixa(pasta)
@@ -410,9 +417,59 @@ def test_cas_sha256_sem_irmao_da_url_final_so_registra_uma_linha_informativa(
     depois = _instantaneo(sem_final)
     for nome in set(sem_final) - {"legado"}:
         assert depois[nome] == antes[nome], nome
-    avisos = [r for r in caplog.records if r.levelno >= logging.WARNING]
-    assert not avisos
-    # Do cliente (e não do httpx2, que também loga as URLs) e só a deste caso.
+    corpo = json.loads(grupo["legado"].read_text(encoding="utf-8"))
+    confirmadas = corpo.pop("confirmed_urls")
+    assert list(confirmadas) == [FINAL]
+    confirmada = dt.datetime.fromisoformat(confirmadas[FINAL].replace("Z", "+00:00"))
+    assert confirmada >= inicio
+    corpo.pop("verified_at")
+    # O que o download já enriquecia continua; o endereço da captura não muda.
+    assert corpo.pop("source_meta")["requested_url"] == ANTIGA
+    corpo_antes.pop("source_meta")
+    assert corpo == corpo_antes
+    assert corpo["url"] == ANTIGA
+    assert depois["legado"][1] == MTIME_NS
+    sobre_a_url = [
+        r
+        for r in caplog.records
+        if r.name == http_mod.__name__
+        and r.levelno >= logging.INFO
+        and FINAL in r.getMessage()
+    ]
+    assert not sobre_a_url
+
+
+def test_cas_sha256_url_confirmada_e_renovada_na_rodada_seguinte(tmp_path):
+    """A segunda confirmação pela mesma URL só avança o horário dela."""
+    pasta = tmp_path / "ds"
+    grupo = _grupo(pasta)
+    grupo["final"].unlink()
+    _baixa(pasta)
+    legado = grupo["legado"]
+    corpo = json.loads(legado.read_text(encoding="utf-8"))
+    corpo["confirmed_urls"][FINAL] = "2026-12-01T00:00:00Z"
+    legado.write_text(json.dumps(corpo), encoding="utf-8")
+
+    _baixa(pasta)
+
+    novo = json.loads(legado.read_text(encoding="utf-8"))
+    assert list(novo["confirmed_urls"]) == [FINAL]
+    assert novo["confirmed_urls"][FINAL] > "2026-12-01T00:00:00Z"
+    assert novo["url"] == ANTIGA
+
+
+def test_cas_sha256_mantido_de_outro_sha_nao_recebe_a_url_confirmada(tmp_path, caplog):
+    """Sidecar nunca descreve dado diferente: sem o mesmo sha256, só a linha de log."""
+    pasta = tmp_path / "ds"
+    legado = _sidecar(pasta, "arquivo.csv", url=ANTIGA, sha=OUTRO_SHA, dado=True)
+    antes = legado.read_bytes()
+
+    with caplog.at_level(logging.INFO):
+        http_mod._mark_verified_sibling_for_url(
+            pasta / "arquivo.csv", SHA, FINAL, logging.getLogger(http_mod.__name__)
+        )
+
+    assert legado.read_bytes() == antes
     linhas = [
         r.getMessage()
         for r in caplog.records
@@ -421,7 +478,21 @@ def test_cas_sha256_sem_irmao_da_url_final_so_registra_uma_linha_informativa(
         and FINAL in r.getMessage()
     ]
     assert len(linhas) == 1
-    assert "arquivo.csv" in linhas[0]
+
+
+def test_cas_sha256_falha_ao_gravar_a_url_confirmada_nao_derruba_o_download(
+    tmp_path, monkeypatch
+):
+    pasta = tmp_path / "ds"
+    grupo = _grupo(pasta)
+    grupo["final"].unlink()
+
+    def quebra(*args, **kwargs):
+        raise OSError("disco cheio")
+
+    monkeypatch.setattr(http_mod, "mark_sidecar_url_confirmed", quebra)
+
+    assert _baixa(pasta) == pasta / "arquivo.csv"
 
 
 @pytest.mark.parametrize(
