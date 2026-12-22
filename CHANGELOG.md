@@ -7,6 +7,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-22
+
 ### Adicionado
 
 - **Perfil mensal do lake pelo período do membro, sem coluna `mes`.** `profile_from_lake` passa a ler o mês de um arquivo agrupado em `ano=AAAA/` também do campo `period` (`"AAAA-MM"`) da entrada do membro em `quantilica.members`, além da coluna de membro `mes`. Serve a datasets cujo Parquet tem a competência como dado (`competencia`, tipo `date`) e nenhuma coluna `mes`, como o SIGTAP: o grupo anual com um membro por mês dá um perfil `"mensal"`, com linhas e nulos exatos somados dos membros do mês (as mesmas regras e a mesma exatidão do `mes` de membro, inclusive `null_counts` por membro). Validações: o ano do `period` tem de ser o do `ano=` do caminho; `period` e `mes` na mesma entrada têm de concordar; formato diferente de `AAAA-MM` ou mês fora de 1-12 levanta `ValueError`; mês em só parte dos membros também. O formato é versionado no rodapé (`quantilica.member_period`, versão `1`; constantes `META_MEMBER_PERIOD`, `MEMBER_PERIOD_VERSION` e `MEMBER_PERIOD_FIELD`): um rodapé com versão maior que a conhecida levanta `ValueError` pedindo a atualização do pacote, em vez de devolver um perfil anual enganoso. Essa recusa existe só em leitor que já conhece a chave: um `quantilica-core` anterior a esta versão ignora `quantilica.member_period` e o `period` e lê o grupo como perfil anual, sem erro nem aviso; por isso o `quantilica-analytics` só pode usar `period` com o piso do `quantilica-core` na versão que trouxer esta leitura. Arquivos e descritores antigos, só com `mes` ou sem nenhum dos dois, são lidos exatamente como antes (perfil e `perfil_sha256` não mudam), e o documento de perfil continua na versão 1.
