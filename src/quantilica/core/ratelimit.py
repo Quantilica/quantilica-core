@@ -341,6 +341,7 @@ class HostGuard:
         burst: int = 1,
         backoff_base: float | None = None,
         backoff_max: float | None = None,
+        retry_after_max: float | None = None,
         breaker_threshold: int = 0,
         breaker_cooldown: float = 300.0,
         clock: Callable[[], float] = time.monotonic,
@@ -359,6 +360,10 @@ class HostGuard:
                 doubling backoff at :attr:`DEFAULT_BACKOFF_MAX` and never cuts
                 a server ``Retry-After``; a number caps every pause,
                 ``Retry-After`` included.
+            retry_after_max: Only with ``backoff_base`` and no ``backoff_max``.
+                A server ``Retry-After`` above this many seconds does not
+                pause the host: it is returned as sent, for the caller to
+                refuse. ``None`` (default) never refuses one.
             breaker_threshold: Consecutive "host is down" signals that open
                 the circuit; ``0`` disables the breaker.
             breaker_cooldown: Seconds the circuit stays open.
@@ -367,6 +372,7 @@ class HostGuard:
         """
         self.backoff_base = None if backoff_base is None else max(0.0, backoff_base)
         self.backoff_max = None if backoff_max is None else max(0.0, backoff_max)
+        self.retry_after_max = retry_after_max
         self._clock = clock
         self._sleep = sleep
         self.bucket = TokenBucket(interval, burst, clock=clock, sleep=sleep)
@@ -424,6 +430,13 @@ class HostGuard:
         has_header = retry_after is not None and retry_after > 0
         if self.backoff_base is None:
             return float(retry_after) if has_header and retry_after else None
+        if (
+            has_header
+            and self.backoff_max is None
+            and self.retry_after_max is not None
+            and float(retry_after or 0.0) > self.retry_after_max
+        ):
+            return float(retry_after or 0.0)  # too long to wait: do not block the host
         with self._lock:
             now = self._clock()
             if has_header:

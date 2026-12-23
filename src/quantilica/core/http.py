@@ -57,7 +57,13 @@ from .manifests import (
     write_manifest_sidecar,
 )
 from .ratelimit import HostGuard, looks_like_maintenance_html
-from .retry import RetryError, async_retry_call, exponential_delay, retry_call
+from .retry import (
+    DEFAULT_RETRY_AFTER_MAX,
+    RetryError,
+    async_retry_call,
+    exponential_delay,
+    retry_call,
+)
 from .storage import ExpectedFormat, validate_payload_signature
 
 _DEFAULT_MAX_REDIRECTS = 20
@@ -170,8 +176,14 @@ class HostPolicy:
 
     ``429`` handling is opt-in. By default (``backoff_base=None``) a ``429``
     behaves as it always did: only the failing request waits, for the
-    server's ``Retry-After`` (never cut) or, without it, the client's own
-    ``retry_base_delay`` exponential delay. Setting ``backoff_base`` pauses
+    server's ``Retry-After`` or, without it, the client's own
+    ``retry_base_delay`` exponential delay. A ``Retry-After`` longer than the
+    client's ``retry_after_max`` (15 min by default) is not waited: the
+    request fails with a :class:`~quantilica.core.retry.RetryError` that says
+    so (``retry_after_max=None`` restores the unbounded wait; an explicit
+    ``backoff_max`` above ``retry_after_max`` needs the latter raised too).
+
+    Setting ``backoff_base`` pauses
     the *whole host* instead (every thread waits, not only the one refused)
     for ``Retry-After`` when present, else ``backoff_base`` doubling per
     consecutive ``429`` (an HTML ``429`` body usually has no header). Several
@@ -459,6 +471,7 @@ __all__ = [
     "DEFAULT_LIMITS",
     "DEFAULT_MAX_RESUMES",
     "DEFAULT_RETRY_EXCEPTIONS",
+    "DEFAULT_RETRY_AFTER_MAX",
     "IncompleteDownloadError",
     "DEFAULT_STREAM_CHUNK_SIZE",
     "DEFAULT_TIMEOUT",
@@ -492,6 +505,7 @@ class HttpClient:
         attempts: int = 3,
         retry_base_delay: float = 1.0,
         max_resumes: int = DEFAULT_MAX_RESUMES,
+        retry_after_max: float | None = DEFAULT_RETRY_AFTER_MAX,
         verify: VerifyOption = True,
         transport: httpx2.BaseTransport | None = None,
         logger: logging.Logger | None = None,
@@ -524,6 +538,7 @@ class HttpClient:
         self.attempts = attempts
         self.retry_base_delay = retry_base_delay
         self.max_resumes = max_resumes
+        self.retry_after_max = retry_after_max
         self.verify = verify
         self.transport = transport
         self.logger = logger or get_logger(__name__)
@@ -567,6 +582,7 @@ class HttpClient:
                     burst=policy.burst,
                     backoff_base=policy.backoff_base,
                     backoff_max=policy.backoff_max,
+                    retry_after_max=self.retry_after_max,
                     breaker_threshold=policy.breaker_threshold,
                     breaker_cooldown=policy.breaker_cooldown,
                     clock=lambda: self._clock(),
@@ -937,6 +953,7 @@ class HttpClient:
             base_delay=self.retry_base_delay,
             jitter=self.jitter,
             retry_exceptions=DEFAULT_RETRY_EXCEPTIONS,
+            max_retry_after=self.retry_after_max,
             sleep=lambda seconds: self._sleep(seconds),
         )
 
@@ -1042,6 +1059,7 @@ class HttpClient:
             attempts=self.attempts,
             base_delay=self.retry_base_delay,
             retry_exceptions=DEFAULT_RETRY_EXCEPTIONS,
+            max_retry_after=self.retry_after_max,
         )
 
     def head_metadata(
@@ -1176,6 +1194,7 @@ class HttpClient:
             attempts=self.attempts,
             base_delay=self.retry_base_delay,
             retry_exceptions=DEFAULT_RETRY_EXCEPTIONS,
+            max_retry_after=self.retry_after_max,
         )
 
     def get_text(
@@ -2127,6 +2146,7 @@ class AsyncHttpClient:
         attempts: int = 3,
         retry_base_delay: float = 1.0,
         max_resumes: int = DEFAULT_MAX_RESUMES,
+        retry_after_max: float | None = DEFAULT_RETRY_AFTER_MAX,
         verify: VerifyOption = True,
         transport: httpx2.AsyncBaseTransport | None = None,
         logger: logging.Logger | None = None,
@@ -2155,6 +2175,7 @@ class AsyncHttpClient:
         self.attempts = attempts
         self.retry_base_delay = retry_base_delay
         self.max_resumes = max_resumes
+        self.retry_after_max = retry_after_max
         self.verify = verify
         self.transport = transport
         self.logger = logger or get_logger(__name__)
@@ -2285,6 +2306,7 @@ class AsyncHttpClient:
             attempts=self.attempts,
             base_delay=self.retry_base_delay,
             retry_exceptions=DEFAULT_RETRY_EXCEPTIONS,
+            max_retry_after=self.retry_after_max,
         )
 
     async def get(
@@ -2379,6 +2401,7 @@ class AsyncHttpClient:
             attempts=self.attempts,
             base_delay=self.retry_base_delay,
             retry_exceptions=DEFAULT_RETRY_EXCEPTIONS,
+            max_retry_after=self.retry_after_max,
         )
 
     async def head_metadata(

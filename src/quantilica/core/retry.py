@@ -14,6 +14,9 @@ from .exceptions import QuantilicaError
 P = ParamSpec("P")
 T = TypeVar("T")
 
+DEFAULT_RETRY_AFTER_MAX = 900.0
+"""Longest server ``Retry-After`` (seconds) the retry helpers will sleep for."""
+
 
 class RetryError(QuantilicaError):
     """Raised when a retry policy exhausts all attempts."""
@@ -58,6 +61,21 @@ def exponential_delay(
     return delay
 
 
+def _check_retry_after(
+    retry_after: float,
+    max_retry_after: float | None,
+    attempt: int,
+    exc: BaseException,
+) -> None:
+    """Refuse a server-imposed wait above ``max_retry_after``."""
+    if max_retry_after is not None and retry_after > max_retry_after:
+        raise RetryError(
+            f"Server asked to wait {retry_after:.0f}s (Retry-After), more than "
+            f"the {max_retry_after:.0f}s limit; not waiting",
+            attempts=attempt,
+        ) from exc
+
+
 def retry_call[T](
     func: Callable[[], T],
     *,
@@ -67,6 +85,7 @@ def retry_call[T](
     jitter: float = 0.0,
     retry_exceptions: tuple[type[BaseException], ...] = (Exception,),
     sleep: Callable[[float], None] = time.sleep,
+    max_retry_after: float | None = DEFAULT_RETRY_AFTER_MAX,
 ) -> T:
     """Call a function using retry with exponential backoff.
 
@@ -78,13 +97,17 @@ def retry_call[T](
         jitter: Maximum jitter to add.
         retry_exceptions: Tuple of exceptions to catch and retry.
         sleep: Function to use for sleeping.
+        max_retry_after: Longest ``retry_after`` (seconds) the error may ask
+            for. A longer one is not waited: the call fails at once with a
+            :class:`RetryError` that says so. ``None`` waits for any value.
 
     Returns:
         T: The return value of the function.
 
     Raises:
         ValueError: If attempts is less than 1.
-        RetryError: If all attempts fail.
+        RetryError: If all attempts fail, or the server asks to wait longer
+            than ``max_retry_after``.
     """
     if attempts < 1:
         raise ValueError("attempts must be >= 1")
@@ -99,6 +122,7 @@ def retry_call[T](
                 break
             retry_after = getattr(exc, "retry_after", None)
             if retry_after is not None and retry_after > 0:
+                _check_retry_after(retry_after, max_retry_after, attempt, exc)
                 delay = float(retry_after)
             else:
                 delay = exponential_delay(
@@ -122,6 +146,7 @@ async def async_retry_call[T](
     jitter: float = 0.0,
     retry_exceptions: tuple[type[BaseException], ...] = (Exception,),
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    max_retry_after: float | None = DEFAULT_RETRY_AFTER_MAX,
 ) -> T:
     """Call an async function using retry with exponential backoff.
 
@@ -133,6 +158,9 @@ async def async_retry_call[T](
         jitter: Maximum jitter to add.
         retry_exceptions: Tuple of exceptions to catch and retry.
         sleep: Async function to use for sleeping.
+        max_retry_after: Longest ``retry_after`` (seconds) the error may ask
+            for; a longer one fails at once with a :class:`RetryError`.
+            ``None`` waits for any value.
 
     Returns:
         T: The return value of the function.
@@ -154,6 +182,7 @@ async def async_retry_call[T](
                 break
             retry_after = getattr(exc, "retry_after", None)
             if retry_after is not None and retry_after > 0:
+                _check_retry_after(retry_after, max_retry_after, attempt, exc)
                 delay = float(retry_after)
             else:
                 delay = exponential_delay(

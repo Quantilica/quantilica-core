@@ -539,12 +539,14 @@ def test_default_policy_429_waits_exactly_like_no_policy():
 
 
 def test_default_policy_never_cuts_server_retry_after():
+    # Within the client's ``retry_after_max`` (900 s): longer values are
+    # refused, see ``test_http_retry_after_max.py``.
     policy = HostPolicy(min_interval=0.0)
-    with_policy, _ = _waits_for_429(URL, {"Retry-After": "3600"}, policy)
+    with_policy, _ = _waits_for_429(URL, {"Retry-After": "600"}, policy)
     without_policy, _ = _waits_for_429(
-        "https://nopolicy.example.org/x", {"Retry-After": "3600"}, None
+        "https://nopolicy.example.org/x", {"Retry-After": "600"}, None
     )
-    assert with_policy == without_policy == [3600.0, 3600.0]
+    assert with_policy == without_policy == [600.0, 600.0]
 
 
 def test_default_policy_does_not_pause_the_whole_host():
