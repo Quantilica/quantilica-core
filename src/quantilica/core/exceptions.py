@@ -33,6 +33,15 @@ class TooManyRedirects(FetchError):
     """Raised when an HTTP request exceeds the maximum allowed redirects."""
 
 
+class DeadlineExceededError(FetchError):
+    """Raised when a download exceeds its ``HostPolicy.deadline``.
+
+    Not a :class:`TimeoutError` (an ``OSError``) on purpose: the deadline is
+    for the whole download, so retrying it cannot help, and a caller that
+    retries ``TimeoutError`` must not retry it. It is not a disk error either.
+    """
+
+
 class CkanError(FetchError):
     """Raised when a CKAN API request fails or returns an error."""
 

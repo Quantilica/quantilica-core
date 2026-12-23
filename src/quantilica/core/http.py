@@ -27,7 +27,12 @@ from urllib.parse import urlsplit
 import httpx2
 
 from .dates import isoformat_utc
-from .exceptions import FetchError, StorageError, TooManyRedirects
+from .exceptions import (
+    DeadlineExceededError,
+    FetchError,
+    StorageError,
+    TooManyRedirects,
+)
 from .files import (
     DEFAULT_MIN_FREE_MARGIN,
     check_free_space,
@@ -191,6 +196,11 @@ class HostPolicy:
     (``stream()`` lets ``httpx2.TooManyRedirects`` through). The synchronous
     :class:`HttpClient` applies it; :class:`AsyncHttpClient` does not read host
     policies.
+
+    ``deadline`` is the total time, in seconds, of one request or download. A
+    download that exceeds it raises
+    :class:`~quantilica.core.exceptions.DeadlineExceededError` (not retried:
+    the deadline covers all the attempts).
 
     ``max_concurrency`` caps the simultaneous requests to the host, for
     ``request()`` and ``stream()`` alike (a stream holds its slot until the
@@ -1617,7 +1627,7 @@ class HttpClient:
                                                     f"{policy.deadline}s exceeded "
                                                     f"for {url}"
                                                 )
-                                                raise TimeoutError(msg)
+                                                raise DeadlineExceededError(msg)
                                         if progress is not None:
                                             progress(downloaded, total)
                                     stream.flush()
