@@ -7,6 +7,10 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Corrigido
+
+- **Extração de `.7z`/`.rar` preserva os caminhos dos membros.** `decompress_archive` e `extracted_archive` usavam `7z e`, que achata a árvore e, com `-y`, sobrescrevia em silêncio um membro de mesmo nome em outra pasta (`a/dados.csv` e `b/dados.csv` viravam um só arquivo). Agora usam `7z x`: os dois arquivos são extraídos e o caminho devolvido é o real, possivelmente em subpasta (como já valia para `.zip` e `.tar`). Cada arquivo extraído é conferido contra o destino e o lixo (`__MACOSX/`, `~$*`, `md5_*`, `Thumbs.db`) continua sendo removido.
+
 ## [0.38.0] - 2026-12-22
 
 ### Adicionado

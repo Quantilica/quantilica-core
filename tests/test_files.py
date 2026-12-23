@@ -693,3 +693,70 @@ def test_decompress_archive_real_7z_nao_deixa_lixo(tmp_path):
     out = tmp_path / "out"
     assert decompress_archive(archive, out) == out / "dados.csv"
     assert _arquivos(out) == {"dados.csv"}
+
+
+@pytest.mark.skipif(shutil.which("7z") is None, reason="binário 7z ausente no PATH")
+def test_decompress_archive_real_7z_nome_repetido_em_pastas_nao_se_sobrescreve(
+    tmp_path,
+):
+    fonte = tmp_path / "fonte"
+    for pasta, conteudo in (("a", b"from_a\n"), ("b", b"from_b\n")):
+        (fonte / pasta).mkdir(parents=True)
+        (fonte / pasta / "dados.csv").write_bytes(conteudo)
+    archive = tmp_path / "dados.7z"
+    subprocess.run(
+        ["7z", "a", str(archive), "a", "b"],
+        cwd=fonte,
+        check=True,
+        capture_output=True,
+    )
+    out = tmp_path / "out"
+    out.mkdir()
+    from quantilica.core.files import _seven_zip_extract
+
+    files, skipped = _seven_zip_extract(archive, out)
+    assert skipped == 0
+    assert {p.relative_to(out).as_posix(): p.read_bytes() for p in files} == {
+        "a/dados.csv": b"from_a\n",
+        "b/dados.csv": b"from_b\n",
+    }
+    # sem ``target_extensions`` e com vários arquivos, o resultado é a escolha
+    # habitual (o primeiro dado), nunca um arquivo perdido
+    assert decompress_archive(archive, out).name == "dados.csv"
+
+
+@pytest.mark.skipif(shutil.which("7z") is None, reason="binário 7z ausente no PATH")
+def test_decompress_archive_real_7z_arquivo_unico_na_raiz(tmp_path):
+    fonte = tmp_path / "fonte"
+    fonte.mkdir()
+    (fonte / "dados.csv").write_bytes(b"x\n1\n")
+    (fonte / "md5_dados.txt").write_bytes(b"abc")
+    archive = tmp_path / "dados.7z"
+    subprocess.run(
+        ["7z", "a", str(archive), "dados.csv", "md5_dados.txt"],
+        cwd=fonte,
+        check=True,
+        capture_output=True,
+    )
+    out = tmp_path / "out"
+    assert decompress_archive(archive, out) == out / "dados.csv"
+    assert (out / "dados.csv").read_bytes() == b"x\n1\n"
+    assert _arquivos(out) == {"dados.csv"}
+
+
+@pytest.mark.skipif(shutil.which("7z") is None, reason="binário 7z ausente no PATH")
+def test_decompress_archive_real_7z_lixo_em_subpasta_e_removido(tmp_path):
+    fonte = tmp_path / "fonte"
+    (fonte / "__MACOSX").mkdir(parents=True)
+    (fonte / "__MACOSX" / "dados.csv").write_bytes(b"lixo")
+    (fonte / "dados.csv").write_bytes(b"x\n1\n")
+    archive = tmp_path / "dados.7z"
+    subprocess.run(
+        ["7z", "a", str(archive), "dados.csv", "__MACOSX"],
+        cwd=fonte,
+        check=True,
+        capture_output=True,
+    )
+    out = tmp_path / "out"
+    assert decompress_archive(archive, out) == out / "dados.csv"
+    assert not (out / "__MACOSX").exists()

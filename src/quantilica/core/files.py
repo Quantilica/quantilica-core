@@ -818,25 +818,30 @@ def _safe_tar_extract(archive: Path, dest: Path) -> tuple[list[Path], int]:
 def _seven_zip_extract(archive: Path, dest: Path) -> tuple[list[Path], int]:
     """Extract an archive via the external ``7z`` binary (fallback path).
 
-    ``7z e`` flattens the tree, so junk is recognised by file name. Junk files
-    that this extraction created are removed afterwards; junk that was already
-    in ``dest`` before is left alone (it belongs to the caller) but is not
-    returned.
+    ``7z x`` keeps the member paths, so two members with the same base name in
+    different folders (``a/dados.csv``, ``b/dados.csv``) are both written. Junk
+    (:func:`_is_junk_name`, checked on the path inside ``dest``) that this
+    extraction created is removed afterwards; junk that was already in
+    ``dest`` before is left alone (it belongs to the caller) but is not
+    returned. Every extracted file is checked to stay inside ``dest``.
 
     Args:
         archive: Path to the archive (``.7z``, ``.rar``, etc.).
         dest: Destination directory.
 
     Returns:
-        tuple[list[Path], int]: Paths of regular files extracted and how many
-        junk files were skipped.
+        tuple[list[Path], int]: Paths of regular files extracted (their real
+        path under ``dest``, possibly nested) and how many junk files were
+        skipped.
 
     Raises:
-        StorageError: If the ``7z`` binary is missing or exits non-zero.
+        StorageError: If the ``7z`` binary is missing or exits non-zero, or a
+            member would end up outside ``dest``.
     """
-    before = {p.name for p in dest.iterdir() if p.is_file()}
+    resolved_dest = dest.resolve()
+    before = {p for p in dest.rglob("*")}
     result = subprocess.run(
-        ["7z", "e", str(archive), f"-o{dest}", "-y"],
+        ["7z", "x", str(archive), f"-o{dest}", "-y"],
         check=False,
         capture_output=True,
     )
@@ -847,15 +852,33 @@ def _seven_zip_extract(archive: Path, dest: Path) -> tuple[list[Path], int]:
         )
     kept: list[Path] = []
     skipped = 0
-    for p in dest.iterdir():
+    created_dirs: list[Path] = []
+    for p in sorted(dest.rglob("*")):
+        if not _is_within(resolved_dest, p.resolve()):
+            if p not in before:
+                p.unlink(missing_ok=True)
+                raise StorageError(
+                    f"Blocked path traversal in archive {archive.name}: "
+                    f"{p.relative_to(dest)}"
+                )
+            continue
+        if p.is_dir():
+            if p not in before:
+                created_dirs.append(p)
+            continue
         if not p.is_file():
             continue
-        if _is_junk_name(p.name):
+        if _is_junk_name(p.relative_to(dest).as_posix()):
             skipped += 1
-            if p.name not in before:
+            if p not in before:
                 p.unlink(missing_ok=True)
         else:
             kept.append(p)
+    for directory in reversed(created_dirs):
+        try:
+            directory.rmdir()
+        except OSError:
+            pass  # not empty: it holds extracted data
     return kept, skipped
 
 
