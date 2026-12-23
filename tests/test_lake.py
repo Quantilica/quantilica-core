@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import inspect
 import json
 import multiprocessing
+import threading
 import time
 from importlib.metadata import EntryPoint
 from pathlib import Path, PureWindowsPath
@@ -408,6 +410,60 @@ def test_dataset_lock_excludes_other_processes(tmp_path):
         except BlockingIOError:
             assert time.monotonic() < deadline
             time.sleep(0.05)
+
+
+def test_dataset_lock_espera_tem_prazo_padrao_alto():
+    assert lake.DEFAULT_LOCK_TIMEOUT >= 3600
+    assert (
+        inspect.signature(dataset_lock).parameters["timeout"].default
+        == lake.DEFAULT_LOCK_TIMEOUT
+    )
+
+
+@needs_lock
+def test_dataset_lock_estoura_o_prazo_com_mensagem_clara(tmp_path):
+    with dataset_lock(tmp_path):
+        t0 = time.monotonic()
+        with pytest.raises(TimeoutError, match=r"still held after .*\.lock"):
+            with dataset_lock(tmp_path, timeout=0.2):
+                pass
+        assert 0.15 <= time.monotonic() - t0 < 5
+    with dataset_lock(tmp_path, blocking=False):  # nada ficou preso
+        pass
+
+
+@needs_lock
+def test_dataset_lock_espera_e_obtem_quando_o_outro_solta(tmp_path):
+    soltou = threading.Event()
+
+    def segura():
+        with dataset_lock(tmp_path):
+            soltou.set()
+            time.sleep(0.3)
+
+    th = threading.Thread(target=segura)
+    th.start()
+    assert soltou.wait(5)
+    with dataset_lock(tmp_path, timeout=10):
+        pass
+    th.join(5)
+
+
+@needs_lock
+def test_dataset_lock_timeout_none_ainda_espera_sem_limite(tmp_path):
+    soltou = threading.Event()
+
+    def segura():
+        with dataset_lock(tmp_path):
+            soltou.set()
+            time.sleep(0.3)
+
+    th = threading.Thread(target=segura)
+    th.start()
+    assert soltou.wait(5)
+    with dataset_lock(tmp_path, timeout=None):
+        pass
+    th.join(5)
 
 
 def test_dataset_lock_is_noop_without_lock_backend(monkeypatch, tmp_path):

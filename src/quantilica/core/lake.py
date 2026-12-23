@@ -50,6 +50,8 @@ DATA_DIR_ENV = "QUANTILICA_DATA_DIR"
 LAKE_ENTRY_POINT_GROUP = "quantilica.lake"
 DESCRIPTOR_FILENAME = "_dataset.json"
 LOCK_FILENAME = ".lock"
+DEFAULT_LOCK_TIMEOUT = 12 * 3600.0
+"""Seconds a blocking :func:`dataset_lock` waits before giving up (12 h)."""
 LAYOUT_VERSION = 1
 # Version of the column-typing standard of the Parquet files: 2 is the typed,
 # conformed Parquet (columns follow the dataset's column contract). Datasets
@@ -336,12 +338,28 @@ class DatasetDescriptor:
         return cls.from_json(path.read_text(encoding="utf-8"))
 
 
+def _lock_timeout_error(lock_path: Path, timeout: float) -> TimeoutError:
+    return TimeoutError(
+        f"dataset lock still held after {timeout:.0f}s: {lock_path} "
+        "(another process is writing this dataset; pass timeout=None to wait "
+        "without limit)"
+    )
+
+
 @contextmanager
-def dataset_lock(dataset_dir: Path, *, blocking: bool = True) -> Iterator[None]:
+def dataset_lock(
+    dataset_dir: Path,
+    *,
+    blocking: bool = True,
+    timeout: float | None = DEFAULT_LOCK_TIMEOUT,
+) -> Iterator[None]:
     """Hold an exclusive lock on ``<dataset_dir>/.lock``.
 
     One writer per dataset; readers take no lock. With ``blocking=False`` a
-    held lock raises ``BlockingIOError`` immediately. POSIX uses ``flock``;
+    held lock raises ``BlockingIOError`` immediately. A blocking wait gives up
+    after ``timeout`` seconds (default :data:`DEFAULT_LOCK_TIMEOUT`, 12 h) with
+    a ``TimeoutError`` that names the lock file; ``timeout=None`` waits
+    without limit. POSIX uses ``flock``;
     Windows locks the file's first byte with ``msvcrt.locking``. Elsewhere
     this is a no-op: callers get no mutual exclusion. The lock file is left
     in place on release, since removing it would race with another process
@@ -351,7 +369,7 @@ def dataset_lock(dataset_dir: Path, *, blocking: bool = True) -> Iterator[None]:
         if msvcrt is None:
             yield
             return
-        with _msvcrt_lock(Path(dataset_dir), blocking=blocking):
+        with _msvcrt_lock(Path(dataset_dir), blocking=blocking, timeout=timeout):
             yield
         return
     # POSIX-only module: typed as Any so pyright on Windows accepts it.
@@ -359,8 +377,25 @@ def dataset_lock(dataset_dir: Path, *, blocking: bool = True) -> Iterator[None]:
     directory = Path(dataset_dir)
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / LOCK_FILENAME).open("a+") as handle:
-        flags = posix.LOCK_EX if blocking else posix.LOCK_EX | posix.LOCK_NB
-        posix.flock(handle.fileno(), flags)
+        if not blocking:
+            posix.flock(handle.fileno(), posix.LOCK_EX | posix.LOCK_NB)
+        elif timeout is None:
+            posix.flock(handle.fileno(), posix.LOCK_EX)
+        else:
+            give_up = time.monotonic() + timeout
+            pause = 0.01
+            while True:
+                try:
+                    posix.flock(handle.fileno(), posix.LOCK_EX | posix.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    left = give_up - time.monotonic()
+                    if left <= 0:
+                        raise _lock_timeout_error(
+                            directory / LOCK_FILENAME, timeout
+                        ) from None
+                    time.sleep(min(pause, left))
+                    pause = min(pause * 2, 1.0)
         try:
             yield
         finally:
@@ -368,14 +403,17 @@ def dataset_lock(dataset_dir: Path, *, blocking: bool = True) -> Iterator[None]:
 
 
 @contextmanager
-def _msvcrt_lock(directory: Path, *, blocking: bool) -> Iterator[None]:
+def _msvcrt_lock(
+    directory: Path, *, blocking: bool, timeout: float | None = None
+) -> Iterator[None]:
     """``dataset_lock`` on Windows: lock byte 0 of the lock file.
 
     ``LK_NBLCK`` fails at once on a held lock; blocking mode retries it, since
-    ``LK_LOCK`` gives up after ten one-second attempts.
+    ``LK_LOCK`` gives up after ten one-second attempts, until ``timeout``.
     """
     win: Any = msvcrt  # Windows-only module: absent from the POSIX stubs
     directory.mkdir(parents=True, exist_ok=True)
+    give_up = None if timeout is None else time.monotonic() + timeout
     with (directory / LOCK_FILENAME).open("a+") as handle:
         fd = handle.fileno()
         while True:
@@ -387,6 +425,10 @@ def _msvcrt_lock(directory: Path, *, blocking: bool) -> Iterator[None]:
                 if not blocking:
                     raise BlockingIOError(
                         f"dataset lock held: {directory / LOCK_FILENAME}"
+                    ) from exc
+                if give_up is not None and time.monotonic() >= give_up:
+                    raise _lock_timeout_error(
+                        directory / LOCK_FILENAME, timeout or 0.0
                     ) from exc
                 time.sleep(0.1)
         try:
