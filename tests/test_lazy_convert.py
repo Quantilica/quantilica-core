@@ -63,11 +63,12 @@ def test_sem_extra_analysis_levanta_importerror_com_instrucao(
     assert isinstance(info.value.__cause__, ImportError)
 
 
-def test_importar_o_modulo_nao_importa_o_lake() -> None:
+def test_criar_a_funcao_nao_importa_o_lake() -> None:
     """O lake só é importado quando ``convert`` roda."""
-    assert f"{PACOTE}.lake" not in sys.modules
-    lazy_lake_convert(PACOTE, install_name="ficticio")
-    assert f"{PACOTE}.lake" not in sys.modules
+    pacote = "fetcher_nunca_importado"
+    assert f"{pacote}.lake" not in sys.modules
+    lazy_lake_convert(pacote, install_name="ficticio")
+    assert f"{pacote}.lake" not in sys.modules
 
 
 def test_docstring_padrao_e_a_informada() -> None:

@@ -1,0 +1,6 @@
+[project]
+name = "ficticio-fetcher"
+version = "0.0.0"
+
+[project.urls]
+Repository = "https://github.com/Quantilica/ficticio-fetcher"
