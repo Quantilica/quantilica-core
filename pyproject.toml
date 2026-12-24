@@ -60,6 +60,9 @@ dev = [
     "pyyaml>=6.0.3; python_version >= '3.14'",
     "pytest>=8.0",
     "pytest-cov>=7.1",
+    # O kit do fetcher (`quantilica.core.testing`) e os testes dele usam o CliRunner
+    # do typer; sem ele a suíte do kit é pulada e o pyright não resolve o import.
+    "typer>=0.16.0",
     "ruff>=0.9.0",
     "pyright>=1.1.380",
 ]
