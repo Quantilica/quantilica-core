@@ -375,3 +375,68 @@ def test_erro_de_escrita_em_disco_continua_storage_error_sem_repetir(
     with pytest.raises(StorageError, match="Could not stream"):
         _baixa(srv, tmp_path, usa_async=usa_async)
     assert srv.n_gets == 1
+
+
+# ---- 4. Parcial que some ou muda durante a retomada -------------------------
+
+
+def _apaga_tmp(pasta: Path):
+    def antes() -> None:
+        for p in pasta.glob(".dados.csv.*.tmp"):
+            p.unlink()
+
+    return antes
+
+
+def _cresce_tmp(pasta: Path):
+    def antes() -> None:
+        for p in pasta.glob(".dados.csv.*.tmp"):
+            with open(p, "ab") as fh:
+                fh.write(b"X")
+
+    return antes
+
+
+@ASYNC
+@pytest.mark.parametrize("estrago", [_apaga_tmp, _cresce_tmp], ids=["sumiu", "mudou"])
+def test_parcial_que_some_ou_muda_recomeca_do_zero(
+    tmp_path: Path, pausas, usa_async: bool, estrago
+) -> None:
+    def reset() -> BaseException:
+        return httpx2.RemoteProtocolError("peer closed connection")
+
+    srv = _Servidor(
+        [
+            _get(cut=CORTE, erro=reset),
+            _get(antes=estrago(tmp_path)),
+            _get(),
+        ]
+    )
+    alvo = _baixa(srv, tmp_path, usa_async=usa_async)
+    assert alvo.read_bytes() == CORPO
+    meta = _sidecar(alvo)
+    assert meta["size_bytes"] == len(CORPO)
+    assert meta["sha256"] == hashlib.sha256(CORPO).hexdigest()
+    gets = [r for r in srv.pedidos if r.method == "GET"]
+    assert [g.headers.get("Range") for g in gets] == [
+        None,
+        "bytes=896-",
+        None,
+    ]  # 900 menos os 4 bytes do buffer
+
+
+@ASYNC
+def test_parcial_que_some_sem_tentativas_sobrando_esgota(
+    tmp_path: Path, pausas, usa_async: bool
+) -> None:
+    srv = _Servidor(
+        [
+            _get(cut=CORTE, erro=lambda: httpx2.RemoteProtocolError("rst")),
+            _get(antes=_apaga_tmp(tmp_path)),
+        ]
+    )
+    with pytest.raises(Exception) as info:
+        _baixa(srv, tmp_path, usa_async=usa_async, attempts=1)
+    assert isinstance(info.value, (RetryError, IncompleteDownloadError))
+    assert list(tmp_path.glob(".dados.csv.*.tmp")) == []
+    assert not (tmp_path / "dados.csv").exists()

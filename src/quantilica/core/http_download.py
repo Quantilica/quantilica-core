@@ -394,16 +394,21 @@ def _open_mode(tx: _Transfer, response: httpx2.Response) -> str:
     """Modo de abertura do temporário (``ab`` retoma, ``wb`` recomeça).
 
     Num arquivo novo, fixa os validadores e o tamanho da resposta que o começa.
+    Se o parcial sumiu ou mudou de tamanho, o corpo que chega (só o resto) não
+    serve: levanta :class:`IncompleteDownloadError` (``source="changed"``), que
+    descarta o parcial e recomeça do zero na rodada seguinte.
     """
     mode = "ab" if tx.downloaded else "wb"
     if mode == "ab" and (
         not tx.temp_path.exists() or tx.temp_path.stat().st_size != tx.downloaded
     ):
-        # Partial file vanished or changed underneath
-        # us — restart cleanly instead of corrupting.
-        mode = "wb"
-        tx.discard_partial()
-        tx.restarted = True
+        # Partial file vanished or changed underneath us.
+        changed = IncompleteDownloadError(
+            f"Cannot resume {tx.temp_path.name}: the partial file vanished or "
+            "changed size; discarding it"
+        )
+        changed.source = "changed"
+        raise changed
     if mode == "wb":
         tx.partial_etag = response.headers.get("ETag")
         tx.partial_lm = response.headers.get("Last-Modified")

@@ -2351,10 +2351,14 @@ class AsyncHttpClient:
                                 not temp_path.exists()
                                 or temp_path.stat().st_size != downloaded
                             ):
-                                mode = "wb"
-                                downloaded = 0
-                                restarted = True
-                                digest = hashlib.sha256()
+                                # Vanished or changed underneath us: the rest
+                                # alone is no file; restart from zero.
+                                changed = IncompleteDownloadError(
+                                    f"Cannot resume {target.name}: the partial "
+                                    "file vanished or changed size; discarding it"
+                                )
+                                changed.source = "changed"
+                                raise changed
                             if mode == "wb":
                                 partial_etag = response.headers.get("ETag")
                                 partial_lm = response.headers.get("Last-Modified")

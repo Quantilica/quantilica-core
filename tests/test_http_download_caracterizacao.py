@@ -1061,7 +1061,7 @@ def retomada_sem_progresso_depois_ok() -> Spec:
 
 
 @cenario
-def estranho_retomada_arquivo_parcial_sumiu_levanta_incompleto() -> Spec:
+def retomada_arquivo_parcial_sumiu_recomeca_do_zero() -> Spec:
     def apaga_tmp(ctx: Ctx) -> None:
         for p in ctx.root.glob(".dados.csv.*.tmp"):
             p.unlink()
@@ -1075,7 +1075,7 @@ def estranho_retomada_arquivo_parcial_sumiu_levanta_incompleto() -> Spec:
 
 
 @cenario
-def estranho_retomada_arquivo_parcial_mudou_de_tamanho_levanta_incompleto() -> Spec:
+def retomada_arquivo_parcial_mudou_de_tamanho_recomeca_do_zero() -> Spec:
     def cresce_tmp(ctx: Ctx) -> None:
         for p in ctx.root.glob(".dados.csv.*.tmp"):
             with open(p, "ab") as fh:

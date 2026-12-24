@@ -1888,96 +1888,6 @@
   "progresso": [],
   "retorno": "Path:dados.csv"
  },
- "estranho_retomada_arquivo_parcial_mudou_de_tamanho_levanta_incompleto": {
-  "arvore": {},
-  "excecao": {
-   "atributos": {},
-   "causa": null,
-   "mensagem": "Incomplete download for dados.csv: received 848 bytes, expected 1744",
-   "tipo": "quantilica.core.exceptions.StorageError"
-  },
-  "log": [
-   "INFO Starting download-with-manifest target=dados.csv url=https://srv.test/dados/dados.csv",
-   "DEBUG HTTP Request elapsed=<T> method=HEAD status=200 url=https://srv.test/dados/dados.csv",
-   "INFO Resuming dados.csv after interruption: 896/1744 bytes (resume 1/1000)",
-   "ERROR Failed download-with-manifest elapsed=<T> target=dados.csv url=https://srv.test/dados/dados.csv"
-  ],
-  "pausas": [
-   1.0
-  ],
-  "pedidos": [
-   {
-    "cabecalhos": {
-     "user-agent": "quantilica-core"
-    },
-    "metodo": "HEAD",
-    "url": "https://srv.test/dados/dados.csv"
-   },
-   {
-    "cabecalhos": {
-     "user-agent": "quantilica-core"
-    },
-    "metodo": "GET",
-    "url": "https://srv.test/dados/dados.csv"
-   },
-   {
-    "cabecalhos": {
-     "if-range": "\"abc123\"",
-     "range": "bytes=896-",
-     "user-agent": "quantilica-core"
-    },
-    "metodo": "GET",
-    "url": "https://srv.test/dados/dados.csv"
-   }
-  ],
-  "progresso": [],
-  "retorno": null
- },
- "estranho_retomada_arquivo_parcial_sumiu_levanta_incompleto": {
-  "arvore": {},
-  "excecao": {
-   "atributos": {},
-   "causa": null,
-   "mensagem": "Incomplete download for dados.csv: received 848 bytes, expected 1744",
-   "tipo": "quantilica.core.exceptions.StorageError"
-  },
-  "log": [
-   "INFO Starting download-with-manifest target=dados.csv url=https://srv.test/dados/dados.csv",
-   "DEBUG HTTP Request elapsed=<T> method=HEAD status=200 url=https://srv.test/dados/dados.csv",
-   "INFO Resuming dados.csv after interruption: 896/1744 bytes (resume 1/1000)",
-   "ERROR Failed download-with-manifest elapsed=<T> target=dados.csv url=https://srv.test/dados/dados.csv"
-  ],
-  "pausas": [
-   1.0
-  ],
-  "pedidos": [
-   {
-    "cabecalhos": {
-     "user-agent": "quantilica-core"
-    },
-    "metodo": "HEAD",
-    "url": "https://srv.test/dados/dados.csv"
-   },
-   {
-    "cabecalhos": {
-     "user-agent": "quantilica-core"
-    },
-    "metodo": "GET",
-    "url": "https://srv.test/dados/dados.csv"
-   },
-   {
-    "cabecalhos": {
-     "if-range": "\"abc123\"",
-     "range": "bytes=896-",
-     "user-agent": "quantilica-core"
-    },
-    "metodo": "GET",
-    "url": "https://srv.test/dados/dados.csv"
-   }
-  ],
-  "progresso": [],
-  "retorno": null
- },
  "fresco_com_force_baixa_de_novo": {
   "arvore": {
    "dados.csv": {
@@ -7233,6 +7143,182 @@
     1744
    ]
   ],
+  "retorno": "Path:dados.csv"
+ },
+ "retomada_arquivo_parcial_mudou_de_tamanho_recomeca_do_zero": {
+  "arvore": {
+   "dados.csv": {
+    "mtime": 1792567680,
+    "sha256": "7ea3b407fc65502379a4737aa32be34024fea3095e782b161cb971fe97d88a7d",
+    "size": 1744
+   },
+   "dados.csv.manifest.json": {
+    "json": {
+     "content_sha256": null,
+     "dataset_id": "conjunto",
+     "execution": null,
+     "fetched_at": "<ISO-UTC>",
+     "fingerprint": null,
+     "lineage": null,
+     "manifest_version": 2,
+     "metadata": {},
+     "normalizer": null,
+     "path": "<ROOT>/dados.csv",
+     "producer": "caracterizacao",
+     "producer_version": null,
+     "quality": null,
+     "resource_id": null,
+     "sha256": "7ea3b407fc65502379a4737aa32be34024fea3095e782b161cb971fe97d88a7d",
+     "size_bytes": 1744,
+     "source_id": "fonte",
+     "source_meta": {
+      "content_length": 1744,
+      "content_type": "text/csv",
+      "etag": "\"abc123\"",
+      "expected_cadence": null,
+      "last_modified": "2026-10-21T07:28:00Z",
+      "modified_source": "header",
+      "published_at": null,
+      "requested_url": "https://srv.test/dados/dados.csv",
+      "server_date": "2026-10-21T09:00:00Z"
+     },
+     "url": "https://srv.test/dados/dados.csv"
+    },
+    "mtime": "<agora>"
+   }
+  },
+  "excecao": null,
+  "log": [
+   "INFO Starting download-with-manifest target=dados.csv url=https://srv.test/dados/dados.csv",
+   "DEBUG HTTP Request elapsed=<T> method=HEAD status=200 url=https://srv.test/dados/dados.csv",
+   "INFO Resuming dados.csv after interruption: 896/1744 bytes (resume 1/1000)",
+   "INFO Finished download-with-manifest elapsed=<T> target=dados.csv url=https://srv.test/dados/dados.csv"
+  ],
+  "pausas": [
+   1.0,
+   1.0
+  ],
+  "pedidos": [
+   {
+    "cabecalhos": {
+     "user-agent": "quantilica-core"
+    },
+    "metodo": "HEAD",
+    "url": "https://srv.test/dados/dados.csv"
+   },
+   {
+    "cabecalhos": {
+     "user-agent": "quantilica-core"
+    },
+    "metodo": "GET",
+    "url": "https://srv.test/dados/dados.csv"
+   },
+   {
+    "cabecalhos": {
+     "if-range": "\"abc123\"",
+     "range": "bytes=896-",
+     "user-agent": "quantilica-core"
+    },
+    "metodo": "GET",
+    "url": "https://srv.test/dados/dados.csv"
+   },
+   {
+    "cabecalhos": {
+     "user-agent": "quantilica-core"
+    },
+    "metodo": "GET",
+    "url": "https://srv.test/dados/dados.csv"
+   }
+  ],
+  "progresso": [],
+  "retorno": "Path:dados.csv"
+ },
+ "retomada_arquivo_parcial_sumiu_recomeca_do_zero": {
+  "arvore": {
+   "dados.csv": {
+    "mtime": 1792567680,
+    "sha256": "7ea3b407fc65502379a4737aa32be34024fea3095e782b161cb971fe97d88a7d",
+    "size": 1744
+   },
+   "dados.csv.manifest.json": {
+    "json": {
+     "content_sha256": null,
+     "dataset_id": "conjunto",
+     "execution": null,
+     "fetched_at": "<ISO-UTC>",
+     "fingerprint": null,
+     "lineage": null,
+     "manifest_version": 2,
+     "metadata": {},
+     "normalizer": null,
+     "path": "<ROOT>/dados.csv",
+     "producer": "caracterizacao",
+     "producer_version": null,
+     "quality": null,
+     "resource_id": null,
+     "sha256": "7ea3b407fc65502379a4737aa32be34024fea3095e782b161cb971fe97d88a7d",
+     "size_bytes": 1744,
+     "source_id": "fonte",
+     "source_meta": {
+      "content_length": 1744,
+      "content_type": "text/csv",
+      "etag": "\"abc123\"",
+      "expected_cadence": null,
+      "last_modified": "2026-10-21T07:28:00Z",
+      "modified_source": "header",
+      "published_at": null,
+      "requested_url": "https://srv.test/dados/dados.csv",
+      "server_date": "2026-10-21T09:00:00Z"
+     },
+     "url": "https://srv.test/dados/dados.csv"
+    },
+    "mtime": "<agora>"
+   }
+  },
+  "excecao": null,
+  "log": [
+   "INFO Starting download-with-manifest target=dados.csv url=https://srv.test/dados/dados.csv",
+   "DEBUG HTTP Request elapsed=<T> method=HEAD status=200 url=https://srv.test/dados/dados.csv",
+   "INFO Resuming dados.csv after interruption: 896/1744 bytes (resume 1/1000)",
+   "INFO Finished download-with-manifest elapsed=<T> target=dados.csv url=https://srv.test/dados/dados.csv"
+  ],
+  "pausas": [
+   1.0,
+   1.0
+  ],
+  "pedidos": [
+   {
+    "cabecalhos": {
+     "user-agent": "quantilica-core"
+    },
+    "metodo": "HEAD",
+    "url": "https://srv.test/dados/dados.csv"
+   },
+   {
+    "cabecalhos": {
+     "user-agent": "quantilica-core"
+    },
+    "metodo": "GET",
+    "url": "https://srv.test/dados/dados.csv"
+   },
+   {
+    "cabecalhos": {
+     "if-range": "\"abc123\"",
+     "range": "bytes=896-",
+     "user-agent": "quantilica-core"
+    },
+    "metodo": "GET",
+    "url": "https://srv.test/dados/dados.csv"
+   },
+   {
+    "cabecalhos": {
+     "user-agent": "quantilica-core"
+    },
+    "metodo": "GET",
+    "url": "https://srv.test/dados/dados.csv"
+   }
+  ],
+  "progresso": [],
   "retorno": "Path:dados.csv"
  },
  "retomada_duas_vezes_antes_de_completar": {
