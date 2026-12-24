@@ -5,6 +5,12 @@ Todas as mudanças notáveis deste projeto serão documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [Não lançado]
+
+### Corrigido
+
+- **As marcas do sidecar importadas de `quantilica.core.manifests` voltam a ser reconhecidas pelo verificador de tipos.** Na 0.40.0 elas passaram para o módulo `sidecar` e eram reexportadas sem o marcar (`X as X`); o pyright dos fetchers reprovava cada import (`"manifest_sidecar_path" is not exported from module`). Em execução nada mudava.
+
 ## [0.40.0] - 2026-12-24
 
 ### Adicionado

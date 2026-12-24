@@ -15,19 +15,17 @@ from typing import Any
 
 from .dates import isoformat_utc
 from .files import sha256_bytes, sha256_file, write_text_atomic
-from .sidecar import (  # noqa: F401  (a API pública segue em ``manifests``)
-    CONFIRMED_URLS_KEY,
-    MANIFEST_SIDECAR_SUFFIX,
-    MAX_CONFIRMED_URLS,
-    VERIFIED_AT_KEY,
-    confirmed_urls_of,
-    manifest_sidecar_path,
-    mark_sidecar_url_confirmed,
-    mark_sidecar_verified,
-    parse_remote_datetime,
-    read_sidecar_confirmed_urls,
-    read_sidecar_verified_at,
-)
+from .sidecar import CONFIRMED_URLS_KEY as CONFIRMED_URLS_KEY
+from .sidecar import MANIFEST_SIDECAR_SUFFIX as MANIFEST_SIDECAR_SUFFIX
+from .sidecar import MAX_CONFIRMED_URLS as MAX_CONFIRMED_URLS
+from .sidecar import VERIFIED_AT_KEY as VERIFIED_AT_KEY
+from .sidecar import confirmed_urls_of as confirmed_urls_of
+from .sidecar import manifest_sidecar_path as manifest_sidecar_path
+from .sidecar import mark_sidecar_url_confirmed as mark_sidecar_url_confirmed
+from .sidecar import mark_sidecar_verified as mark_sidecar_verified
+from .sidecar import parse_remote_datetime as parse_remote_datetime
+from .sidecar import read_sidecar_confirmed_urls as read_sidecar_confirmed_urls
+from .sidecar import read_sidecar_verified_at as read_sidecar_verified_at
 
 # Current DownloadManifest schema version. Readers treat a missing
 # ``manifest_version`` field as version 1.
