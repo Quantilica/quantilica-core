@@ -63,22 +63,49 @@ def ler_anos(
     return (None, erros) if erros else ((anos[0], anos[1]), [])
 
 
-def _nomes_da_serie(col: ColunaContrato) -> set[str]:
+def _forma(col: ColunaContrato) -> re.Pattern[str]:
+    antes, depois = col.nome.split(MARCADOR)
+    return re.compile(rf"^{re.escape(antes)}([0-9]{{4}}){re.escape(depois)}$")
+
+
+def _ano_da_serie(col: ColunaContrato, forma: re.Pattern[str], nome: str) -> int | None:
+    """Ano que ``nome`` tem na série, ou ``None`` se não é da série."""
+    achou = forma.match(nome)
     primeiro, ultimo = col.anos or (0, -1)
-    return {_com_ano(col.nome, ano) for ano in range(primeiro, ultimo + 1)}
+    if achou and primeiro <= int(achou.group(1)) <= ultimo:
+        return int(achou.group(1))
+    return None
 
 
 def erros_de_colisao(colunas: Iterable[ColunaContrato]) -> list[str]:
-    """Colunas do contrato que uma série também produziria (mesmo nome no lake)."""
-    vistos: dict[str, str] = {}
+    """Séries repetidas e colunas comuns que uma série também produziria.
+
+    Só acusa quando ao menos uma das duas entradas é série: duas colunas comuns de
+    mesmo nome não são problema deste guarda. Duas séries com o mesmo modelo de
+    ``nome`` colidem qualquer que seja a faixa; coluna comum colide com a série
+    cujo modelo gera o nome dela com ano dentro de ``anos``.
+    """
+    series: list[ColunaContrato] = []
+    comuns: list[ColunaContrato] = []
     erros: list[str] = []
     for col in colunas:
-        nomes = _nomes_da_serie(col) if col.anos else {col.nome}
-        for nome in sorted(nomes & vistos.keys()):
-            erros.append(
-                f"coluna {nome!r} produzida por {vistos[nome]!r} e por {col.nome!r}"
-            )
-        vistos.update(dict.fromkeys(nomes, col.nome))
+        if col.anos is None:
+            erros += [
+                f"coluna {col.nome!r} também é produzida pela série {s.nome!r}"
+                for s in series
+                if _ano_da_serie(s, _forma(s), col.nome) is not None
+            ]
+            comuns.append(col)
+            continue
+        if any(s.nome == col.nome for s in series):
+            erros.append(f"série {col.nome!r} declarada mais de uma vez")
+        forma = _forma(col)
+        erros += [
+            f"coluna {c.nome!r} também é produzida pela série {col.nome!r}"
+            for c in comuns
+            if _ano_da_serie(col, forma, c.nome) is not None
+        ]
+        series.append(col)
     return erros
 
 
@@ -88,14 +115,12 @@ def anos_no_esquema(col: ColunaContrato, nomes: Iterable[str]) -> list[tuple[int
     Cobre o nome que é o modelo com ``{ano}`` trocado por quatro dígitos e o ano
     dentro de ``anos``; a mesma forma com o ano fora da faixa não é coberta.
     """
-    antes, depois = col.nome.split(MARCADOR)
-    forma = re.compile(rf"^{re.escape(antes)}([0-9]{{4}}){re.escape(depois)}$")
-    primeiro, ultimo = col.anos or (0, -1)
+    forma = _forma(col)
     achadas = []
     for nome in nomes:
-        achou = forma.match(nome)
-        if achou and primeiro <= int(achou.group(1)) <= ultimo:
-            achadas.append((int(achou.group(1)), nome))
+        ano = _ano_da_serie(col, forma, nome)
+        if ano is not None:
+            achadas.append((ano, nome))
     return sorted(achadas)
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import polars as pl
@@ -1504,16 +1505,57 @@ def test_serie_invalida_vira_problema_do_contrato_e_nao_excecao(
 
 
 @pytest.mark.parametrize(
-    "extra",
+    ("extra", "mensagem"),
     [
-        '[[coluna]]\nnome = "valor_ano_2005"\ntipo = "float64"\ndescricao = "x"\n',
-        '[[coluna]]\nnome = "valor_ano_{ano}"\nnome_na_fonte = ["Y {ano}"]\n'
-        'anos = [2090, 2099]\ntipo = "float64"\ndescricao = "x"\n',
+        (
+            '[[coluna]]\nnome = "valor_ano_2005"\ntipo = "float64"\ndescricao = "x"\n',
+            "'valor_ano_2005' também é produzida pela série 'valor_ano_{ano}'",
+        ),
+        (
+            '[[coluna]]\nnome = "valor_ano_{ano}"\nnome_na_fonte = ["Y {ano}"]\n'
+            'anos = [2090, 2099]\ntipo = "float64"\ndescricao = "x"\n',
+            "série 'valor_ano_{ano}' declarada mais de uma vez",
+        ),
+        (  # faixas que não se tocam: o mesmo modelo continua sendo erro
+            '[[coluna]]\nnome = "valor_ano_{ano}"\nnome_na_fonte = ["Y {ano}"]\n'
+            'anos = [2100, 2199]\ntipo = "float64"\ndescricao = "x"\n',
+            "série 'valor_ano_{ano}' declarada mais de uma vez",
+        ),
     ],
 )
-def test_serie_que_colide_com_outra_coluna_e_erro(tmp_path: Path, extra: str) -> None:
-    with pytest.raises(DocFormatError, match="produzida por"):
+def test_serie_que_colide_com_outra_coluna_e_erro(
+    tmp_path: Path, extra: str, mensagem: str
+) -> None:
+    with pytest.raises(DocFormatError, match=re.escape(mensagem)):
         ler_contratos(write_contrato(tmp_path, CONTRATO_SERIE + "\n" + extra).parent)
+
+
+def test_coluna_comum_de_mesmo_nome_segue_aceita(tmp_path: Path) -> None:
+    """Sem série, o contrato lê como antes (quem recusa nome repetido é o analytics)."""
+    repetida = CONTRATO.replace(
+        '[[coluna]]\nnome = "uf"',
+        '[[coluna]]\nnome = "valor"\ntipo = "string"\n'
+        'descricao = "de novo"\n\n[[coluna]]\nnome = "uf"',
+    )
+    contrato = contrato_de(repetida, tmp_path, "vendas")
+    assert [c.nome for c in contrato.colunas] == ["id_venda", "valor", "valor", "uf"]
+
+
+def test_colisao_com_faixa_larga_nao_enumera_os_anos(tmp_path: Path) -> None:
+    larga = CONTRATO_SERIE.replace("[2000, 2099]", "[1000, 9999]")
+    contrato = contrato_de(larga, tmp_path, "vendas")
+    assert contrato.colunas[1].anos == (1000, 9999)
+    outra = '[[coluna]]\nnome = "valor_ano_20266"\ntipo = "float64"\ndescricao = "x"\n'
+    fora = larga.replace("[1000, 9999]", "[1000, 2099]")
+    # cinco dígitos e ano fora da faixa não colidem com a série
+    contrato_de(fora + "\n" + outra.replace("20266", "2100"), tmp_path / "b", "vendas")
+    contrato_de(larga + "\n" + outra, tmp_path / "c", "vendas")
+    with pytest.raises(DocFormatError, match="também é produzida"):
+        ler_contratos(
+            write_contrato(
+                tmp_path / "d", larga + "\n" + outra.replace("20266", "9999")
+            ).parent
+        )
 
 
 def test_series_com_nomes_diferentes_nao_colidem(tmp_path: Path) -> None:
