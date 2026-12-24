@@ -90,7 +90,7 @@ max-statements = 80
 # de novo). Arquivo novo não entra: se violar, divida a função.
 "src/quantilica/core/files.py" = ["C901", "PLR0912"]
 "src/quantilica/core/ftp.py" = ["C901", "PLR0913"]
-"src/quantilica/core/http.py" = ["C901", "PLR0915", "PLR0912", "PLR0913"]
+"src/quantilica/core/http.py" = ["PLR0913"]
 "src/quantilica/core/identifiers.py" = ["C901"]
 "src/quantilica/core/lake_profile.py" = ["C901", "PLR0912"]
 "src/quantilica/core/manifests.py" = ["PLR0913"]

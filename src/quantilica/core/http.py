@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import dataclasses
 import datetime as dt
 import email.utils
-import hashlib
 import json
 import logging
 import os
@@ -36,12 +34,11 @@ from .exceptions import (
 from .files import (
     DEFAULT_MIN_FREE_MARGIN,  # noqa: F401 - segue exposto em quantilica.core.http
     check_free_space,  # noqa: F401 - idem
-    check_payload,
     ensure_parent,
     remove_stale_atomic_temps,
     write_bytes_atomic,
 )
-from .logging import bind_context, get_logger, log_step
+from .logging import bind_context, get_logger
 from .manifests import (
     MANIFEST_SIDECAR_SUFFIX,
     DownloadManifest,
@@ -59,12 +56,10 @@ from .manifests import (
 from .ratelimit import HostGuard, looks_like_maintenance_html
 from .retry import (
     DEFAULT_RETRY_AFTER_MAX,
-    RetryError,
     async_retry_call,
-    exponential_delay,
     retry_call,
 )
-from .storage import ExpectedFormat, validate_payload_signature
+from .storage import ExpectedFormat
 
 _DEFAULT_MAX_REDIRECTS = 20
 """``httpx2``'s own limit, kept for hosts without a :class:`HostPolicy`."""
@@ -2215,310 +2210,33 @@ class AsyncHttpClient:
         Returns:
             Path: The path to the downloaded file.
         """
-        from .http_download import aread_chunks
+        from .http_download import DownloadParams
+        from .http_download_async import run_download_async
 
-        target = Path(target_path)
-        with log_step(
-            self.logger,
-            "download-with-manifest-async",
-            url=url,
-            target=target.name,
-            expected_exceptions=(HttpStatusError,),
-        ):
-            try:
-                head = await self.head_or_get(url, params=params, headers=headers)
-            except (FetchError, RetryError) as exc:
-                self.logger.debug(
-                    f"Could not check freshness for {target.name} ({exc}); "
-                    "will (re)download"
-                )
-            else:
-                if not force:
-                    up_to_date, ephemeral = _head_fresh(
-                        head,
-                        target,
-                        check_size=check_size,
-                        expected_size=expected_size,
-                    )
-                    if up_to_date:
-                        if ephemeral:
-                            self.logger.debug(
-                                f"File (ephemeral) is up to date via manifest: "
-                                f"{target.name}"
-                            )
-                        else:
-                            self.logger.debug(f"File is up to date: {target.name}")
-                        _enrich_sidecar_from_head(
-                            target,
-                            head,
-                            ephemeral=ephemeral,
-                            requested_url=_requested_url(url, params),
-                            source_modified=source_modified,
-                            modified_source=modified_source,
-                            logger=self.logger,
-                        )
-                        return target
-
-            outcome: dict[str, Any] = {}
-
-            # Same resume semantics as the sync variant (see above).
-            fd, temp_path = _open_atomic_temp(target)
-            os.close(fd)
-            downloaded = 0
-            digest = hashlib.sha256()
-            last_error: BaseException | None = None
-            succeeded = False
-            failures = 0
-            resumes = 0
-            total = 0
-            size_verified = False
-            encoded = False
-            # ETag / Last-Modified of the response that began the partial file.
-            # Every resume carries them as ``If-Range`` (and a 206 whose own
-            # validators differ is discarded); without any, the transfer starts
-            # over: a file replaced meanwhile is never glued to the old bytes.
-            partial_etag: str | None = None
-            partial_lm: str | None = None
-            partial_validator: str | None = None
-            partial_total: int | None = None
-            try:
-                while True:
-                    start_downloaded = downloaded
-                    restarted = False
-                    req_headers = dict(headers or {})
-                    if downloaded:
-                        req_headers["Range"] = f"bytes={downloaded}-"
-                        if partial_validator is not None:
-                            req_headers["If-Range"] = partial_validator
-                    if progress is not None:
-                        progress(downloaded, downloaded)
-                    try:
-                        async with self.stream(
-                            "GET", url, params=params, headers=req_headers
-                        ) as response:
-                            if downloaded and response.status_code == 200:
-                                self.logger.debug(
-                                    f"Range ignored for {target.name}; restarting"
-                                )
-                                downloaded = 0
-                                restarted = True
-                                digest = hashlib.sha256()
-                            resumed = downloaded > 0
-                            if resumed and response.status_code == 206:
-                                bad_resume = _resume_mismatch(
-                                    response.headers,
-                                    offset=downloaded,
-                                    etag=partial_etag,
-                                    last_modified=partial_lm,
-                                    total=partial_total,
-                                )
-                                if bad_resume is not None:
-                                    changed = IncompleteDownloadError(
-                                        f"Cannot resume {target.name}: "
-                                        f"{bad_resume}; discarding the partial file"
-                                    )
-                                    changed.source = "changed"
-                                    raise changed
-                            # Content-Length of an encoded body is the wire size.
-                            encoded = _is_content_encoded(response.headers)
-                            expected_len = (
-                                0
-                                if encoded
-                                else int(response.headers.get("Content-Length", 0) or 0)
-                            )
-                            total = downloaded + expected_len
-                            implied = _implied_total(response.headers, expected_size)
-                            size_verified = expected_len > 0 or implied is not None
-                            # A 206 that does not repeat the validators leaves the
-                            # ones of the response that began the file.
-                            outcome["etag"] = response.headers.get("ETag") or (
-                                partial_etag if resumed else None
-                            )
-                            outcome["last_modified"] = response.headers.get(
-                                "Last-Modified"
-                            ) or (partial_lm if resumed else None)
-                            outcome["final_url"] = str(response.url)
-                            outcome["content_type"] = response.headers.get(
-                                "Content-Type"
-                            )
-                            outcome["content_length"] = (
-                                total if expected_len > 0 else None
-                            )
-                            outcome["date"] = response.headers.get("Date")
-
-                            mode = "ab" if downloaded else "wb"
-                            if mode == "ab" and (
-                                not temp_path.exists()
-                                or temp_path.stat().st_size != downloaded
-                            ):
-                                # Vanished or changed underneath us: the rest
-                                # alone is no file; restart from zero.
-                                changed = IncompleteDownloadError(
-                                    f"Cannot resume {target.name}: the partial "
-                                    "file vanished or changed size; discarding it"
-                                )
-                                changed.source = "changed"
-                                raise changed
-                            if mode == "wb":
-                                partial_etag = response.headers.get("ETag")
-                                partial_lm = response.headers.get("Last-Modified")
-                                # The size the file is known to have: its
-                                # Content-Length or, failing that, the one its
-                                # own sized ETag states.
-                                partial_total = (
-                                    expected_len
-                                    if expected_len > 0
-                                    else (
-                                        implied[0]
-                                        if implied is not None and implied[1] == "etag"
-                                        else None
-                                    )
-                                )
-                                partial_validator = _if_range_validator(
-                                    response.headers
-                                )
-                            try:
-                                with open(temp_path, mode) as stream:
-                                    async for chunk in aread_chunks(
-                                        response, chunk_size
-                                    ):
-                                        if not chunk:
-                                            continue
-                                        stream.write(chunk)
-                                        digest.update(chunk)
-                                        downloaded += len(chunk)
-                                        if progress is not None:
-                                            progress(downloaded, total)
-                                    stream.flush()
-                                    os.fsync(stream.fileno())
-                                if implied is not None and _is_incomplete(
-                                    implied, downloaded, self.logger
-                                ):
-                                    incomplete = IncompleteDownloadError(
-                                        f"Incomplete download for {target.name}: "
-                                        f"received {downloaded} bytes, "
-                                        f"{implied[1]} implies {implied[0]}"
-                                    )
-                                    incomplete.source = implied[1]
-                                    raise incomplete
-                                if implied is not None and downloaded != implied[0]:
-                                    # Accepted only because a heuristic (ETag or
-                                    # catalog) was smaller than the body: the size
-                                    # check proves nothing, keep the final-newline
-                                    # guard.
-                                    size_verified = False
-                            except OSError as exc:
-                                raise StorageError(
-                                    f"Could not stream download to {target}"
-                                ) from exc
-                    except HttpStatusError as exc:
-                        if exc.status_code == 416 and downloaded:
-                            self.logger.debug(
-                                f"Range unsatisfiable for {target.name}; restarting"
-                            )
-                            downloaded = 0
-                            digest = hashlib.sha256()
-                            if not isinstance(last_error, IncompleteDownloadError):
-                                # Keep the more telling error (received x expected).
-                                last_error = exc
-                            failures += 1
-                            if failures >= self.attempts:
-                                break
-                            continue
-                        if exc.status_code not in RETRY_STATUS_CODES:
-                            raise
-                        last_error = exc
-                    except (*DEFAULT_RETRY_EXCEPTIONS, IncompleteDownloadError) as exc:
-                        last_error = exc
-                        if (
-                            isinstance(exc, IncompleteDownloadError)
-                            and exc.source == "changed"
-                        ):
-                            downloaded = 0
-                            restarted = True
-                            digest = hashlib.sha256()
-                    else:
-                        succeeded = True
-                        break
-                    if (
-                        downloaded
-                        and (partial_validator is None or encoded)
-                        and not restarted
-                    ):
-                        # Nothing proves the next bytes belong to the same file
-                        # (or a Range cannot address decoded bytes): start over
-                        # rather than gluing two versions.
-                        self.logger.debug(
-                            f"No validator to resume {target.name}; restarting"
-                        )
-                        downloaded = 0
-                        restarted = True
-                        digest = hashlib.sha256()
-                    if downloaded > start_downloaded and not restarted:
-                        # Progress made (and the server honored ``Range``
-                        # when one was sent): this failure does not consume
-                        # the normal attempt budget, only ``max_resumes``.
-                        resumes += 1
-                        if resumes > self.max_resumes:
-                            raise RetryError(
-                                f"Async operation exceeded {self.max_resumes} "
-                                "resume(s) "
-                                f"({downloaded} bytes downloaded)",
-                                attempts=failures + resumes,
-                            ) from last_error
-                        self.logger.info(
-                            f"Resuming {target.name} after interruption: "
-                            f"{downloaded}/{total} bytes "
-                            f"(resume {resumes}/{self.max_resumes})"
-                        )
-                        await asyncio.sleep(self.retry_base_delay)
-                        continue
-                    failures += 1
-                    if failures >= self.attempts:
-                        break
-                    await asyncio.sleep(
-                        exponential_delay(failures, base_delay=self.retry_base_delay)
-                    )
-                if not succeeded:
-                    if isinstance(last_error, IncompleteDownloadError):
-                        raise last_error
-                    raise RetryError(
-                        f"Async operation failed after {self.attempts} attempt(s)",
-                        attempts=self.attempts,
-                    ) from last_error
-                outcome["sha256"] = digest.hexdigest()
-                outcome["size_bytes"] = downloaded
-                check_payload(
-                    temp_path, target.name, require_final_newline=not size_verified
-                )
-                if expected_format is not None:
-                    validate_payload_signature(temp_path, expected_format)
-                temp_path.replace(target)
-            finally:
-                if temp_path.exists():
-                    with contextlib.suppress(OSError):
-                        temp_path.unlink()
-
-            _sync_mtime_from_last_modified(target, outcome.get("last_modified"))
-            # ``head`` may be unbound when the freshness check failed with
-            # a FetchError (e.g. HEAD 404/5xx) — always read headers captured
-            # from the successful GET stream in ``outcome`` instead.
-            _write_manifest(
-                target,
+        return await run_download_async(
+            self,
+            DownloadParams(
+                url=url,
+                target=Path(target_path),
                 source_id=source_id,
                 dataset_id=dataset_id,
-                url=outcome.get("final_url", url),
-                sha256=outcome["sha256"],
-                size_bytes=outcome["size_bytes"],
                 producer=producer,
-                source_meta=_source_meta_from_outcome(
-                    outcome,
-                    requested_url=_requested_url(url, params),
-                    source_modified=source_modified,
-                    modified_source=modified_source,
-                ),
-            )
-            return target
+                params=params,
+                headers=headers,
+                force=force,
+                check_size=check_size,
+                progress=progress,
+                chunk_size=chunk_size,
+                max_bytes=None,
+                expect_header=None,
+                allow_header_only=False,
+                expected_format=expected_format,
+                deduplicate_by_sha256=False,
+                source_modified=source_modified,
+                modified_source=modified_source,
+                expected_size=expected_size,
+            ),
+        )
 
     @contextlib.asynccontextmanager
     async def stream(
