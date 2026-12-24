@@ -8,6 +8,7 @@ import pytest
 from quantilica.core.files import sha256_bytes
 from quantilica.core.manifests import (
     MANIFEST_VERSION,
+    MAX_CONFIRMED_URLS,
     ContentFingerprint,
     DatasetManifest,
     DownloadManifest,
@@ -16,8 +17,10 @@ from quantilica.core.manifests import (
     QualitySignals,
     RunManifest,
     SourceMetadata,
+    mark_sidecar_url_confirmed,
     mark_sidecar_verified,
     read_manifest_sidecar,
+    read_sidecar_confirmed_urls,
     read_sidecar_verified_at,
     trusted_sha256,
     write_manifest_sidecar,
@@ -564,3 +567,99 @@ def test_mark_sidecar_verified_data_ingenua_vale_utc(tmp_path):
     assert read_sidecar_verified_at(target) == dt.datetime(
         2026, 12, 18, 7, 0, tzinfo=dt.UTC
     )
+
+
+NOVA = "https://example.test/dado-novo.csv"
+
+
+def test_mark_sidecar_url_confirmed_acrescenta_sem_tocar_na_url_historica(tmp_path):
+    target, sidecar, payload = _sidecar_payload(tmp_path)
+    os.chmod(sidecar, 0o640)
+    os.utime(sidecar, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    when = dt.datetime(2026, 12, 20, 7, 30, tzinfo=dt.UTC)
+
+    assert mark_sidecar_url_confirmed(target, NOVA, confirmed_at=when) is True
+
+    after = json.loads(sidecar.read_text(encoding="utf-8"))
+    assert after.pop("confirmed_urls") == {NOVA: "2026-12-20T07:30:00Z"}
+    assert after == payload  # url, sha256, fetched_at e chaves desconhecidas intactos
+    assert sidecar.stat().st_mtime_ns == 1_700_000_000_000_000_000
+    if os.name != "nt":
+        assert sidecar.stat().st_mode & 0o777 == 0o640
+    assert read_sidecar_confirmed_urls(target) == {NOVA: when}
+
+
+def test_mark_sidecar_url_confirmed_so_avanca_e_ignora_a_url_ja_descrita(tmp_path):
+    target, sidecar, payload = _sidecar_payload(tmp_path)
+    newer = dt.datetime(2026, 12, 20, 7, 30, tzinfo=dt.UTC)
+    older = dt.datetime(2026, 12, 20, 6, 30, tzinfo=dt.UTC)
+
+    assert mark_sidecar_url_confirmed(target, NOVA, confirmed_at=newer) is True
+    assert mark_sidecar_url_confirmed(target, NOVA, confirmed_at=older) is False
+    assert mark_sidecar_url_confirmed(target, NOVA, confirmed_at=newer) is False
+    assert read_sidecar_confirmed_urls(target) == {NOVA: newer}
+    # O endereço que o sidecar já descreve não precisa de registro.
+    antes = sidecar.read_bytes()
+    assert mark_sidecar_url_confirmed(target, payload["url"]) is False
+    assert sidecar.read_bytes() == antes
+
+
+def test_mark_sidecar_url_confirmed_requested_url_conta_como_descrita(tmp_path):
+    target, sidecar, payload = _sidecar_payload(tmp_path)
+    payload["source_meta"] = {"requested_url": NOVA}
+    sidecar.write_text(json.dumps(payload), encoding="utf-8")
+
+    assert mark_sidecar_url_confirmed(target, NOVA) is False
+    assert read_sidecar_confirmed_urls(target) == {}
+
+
+def test_mark_sidecar_url_confirmed_limita_o_mapa_as_mais_recentes(tmp_path):
+    target, _sidecar, _ = _sidecar_payload(tmp_path)
+    base = dt.datetime(2026, 12, 1, tzinfo=dt.UTC)
+    for dia in range(MAX_CONFIRMED_URLS + 3):
+        mark_sidecar_url_confirmed(
+            target,
+            f"https://example.test/u{dia:02d}.csv",
+            confirmed_at=base + dt.timedelta(minutes=dia),
+        )
+
+    urls = read_sidecar_confirmed_urls(target)
+    assert len(urls) == MAX_CONFIRMED_URLS
+    assert "https://example.test/u00.csv" not in urls
+    assert f"https://example.test/u{MAX_CONFIRMED_URLS + 2:02d}.csv" in urls
+
+
+def test_mark_sidecar_url_confirmed_mapa_invalido_e_substituido(tmp_path):
+    target, sidecar, payload = _sidecar_payload(tmp_path)
+    payload["confirmed_urls"] = ["nao", "e", "um", "mapa"]
+    sidecar.write_text(json.dumps(payload), encoding="utf-8")
+    assert read_sidecar_confirmed_urls(target) == {}
+
+    assert mark_sidecar_url_confirmed(target, NOVA) is True
+
+    assert list(read_sidecar_confirmed_urls(target)) == [NOVA]
+
+
+def test_read_sidecar_confirmed_urls_descarta_entradas_ruins(tmp_path):
+    target, sidecar, payload = _sidecar_payload(tmp_path)
+    payload["confirmed_urls"] = {
+        NOVA: "2026-12-20T07:30:00Z",
+        "https://example.test/b.csv": "nao-e-data",
+        "https://example.test/c.csv": 20261220,
+    }
+    sidecar.write_text(json.dumps(payload), encoding="utf-8")
+
+    assert read_sidecar_confirmed_urls(target) == {
+        NOVA: dt.datetime(2026, 12, 20, 7, 30, tzinfo=dt.UTC)
+    }
+
+
+def test_mark_sidecar_url_confirmed_sem_sidecar_ou_corrompido_nao_falha(tmp_path):
+    target = tmp_path / "x@20261101.csv"
+    target.write_bytes(b"x")
+    assert mark_sidecar_url_confirmed(target, NOVA) is False
+    (tmp_path / "x@20261101.csv.manifest.json").write_text("[1]", encoding="utf-8")
+    assert mark_sidecar_url_confirmed(target, NOVA) is False
+    (tmp_path / "x@20261101.csv.manifest.json").write_text("{", encoding="utf-8")
+    assert mark_sidecar_url_confirmed(target, NOVA) is False
+    assert read_sidecar_confirmed_urls(target) == {}
