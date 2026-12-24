@@ -132,10 +132,11 @@ import re
 import tomllib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from quantilica.core.docs_cabecalho import LAKE_ESTADOS, ler_campos
 from quantilica.core.identifiers import check_dataset_id
 from quantilica.core.lake_profile import (
     _hive_keys,
@@ -176,7 +177,6 @@ __all__ = [
 FICHA_MARKER = "<!-- gerado:ficha -->"
 LEGENDA_INICIO = "<!-- gerado:legenda-variaveis -->"
 LEGENDA_FIM = "<!-- /gerado:legenda-variaveis -->"
-LAKE_ESTADOS = ("convertido", "parcial", "so-bruto", "catalogado")
 REQUIRED_SECTIONS = (
     "Resumo",
     "Ficha técnica",
@@ -190,8 +190,6 @@ REQUIRED_SECTIONS = (
 )
 VARIABLES_FIRST_COLUMN = "Coluna no lake"
 
-_PERIOD = re.compile(r"^\d{4}(-(0[1-9]|1[0-2]))?$")
-_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _NUMERIC_TYPE = re.compile(r"^(u?int\d*|float\d*|double|decimal.*)$", re.IGNORECASE)
 _FENCE = re.compile(r"^\s*(```|~~~)")
 _H2 = re.compile(r"^##\s+(.*?)\s*#*\s*$")
@@ -305,228 +303,19 @@ def section_titles(body: str) -> list[str]:
     return titles
 
 
-def _text(value: Any) -> str | None:
-    if value is None:
-        return None
-    if isinstance(value, (date, datetime)):
-        return value.isoformat()[:10] if isinstance(value, date) else str(value)
-    return str(value)
-
-
 def _validate(data: Any) -> tuple[DatasetDocHeader | None, list[str]]:
-    problems: list[str] = []
     if not isinstance(data, dict) or not isinstance(data.get("dataset"), dict):
         return None, ["o cabeçalho não tem a chave 'dataset:' com os campos"]
     d: dict[str, Any] = data["dataset"]
-
-    required = (
-        "id fonte titulo resumo orgao pagina_oficial licenca periodicidade "
-        "cobertura unidade granularidade formato_bruto lake dados_pessoais "
-        "eras revisado_em versao_fetcher"
-    ).split()
-    for key in required:
-        if key not in d:
-            problems.append(f"campo obrigatório ausente: {key}")
-
-    def need_text(key: str, *, nullable: bool) -> str | None:
-        if key not in d:
-            return None
-        value = d[key]
-        if value is None:
-            if not nullable:
-                problems.append(f"{key}: não pode ser nulo")
-            return None
-        if isinstance(value, (dict, list)) or not str(value).strip():
-            problems.append(f"{key}: deve ser um texto não vazio")
-            return None
-        return str(value).strip()
-
-    id_ = need_text("id", nullable=False)
-    fonte = need_text("fonte", nullable=False)
-    titulo = need_text("titulo", nullable=False)
-    resumo = need_text("resumo", nullable=False)
-    orgao = need_text("orgao", nullable=True)
-    pagina = need_text("pagina_oficial", nullable=True)
-    licenca = need_text("licenca", nullable=True)
-    periodicidade = need_text("periodicidade", nullable=True)
-    unidade = need_text("unidade", nullable=True)
-    formato = need_text("formato_bruto", nullable=True)
-    versao = need_text("versao_fetcher", nullable=False)
-    colecao = need_text("colecao", nullable=True)
-
-    # cobertura
-    inicio = fim = None
-    cob = d.get("cobertura")
-    if "cobertura" in d:
-        if not isinstance(cob, dict):
-            problems.append("cobertura: deve ter 'inicio' e 'fim'")
-        else:
-            for key in ("inicio", "fim"):
-                if key not in cob:
-                    problems.append(f"cobertura.{key}: ausente")
-            inicio = _text(cob.get("inicio"))
-            fim = _text(cob.get("fim"))
-            if "inicio" in cob and (inicio is None or not _PERIOD.match(inicio)):
-                problems.append(f"cobertura.inicio: {inicio!r} não é AAAA-MM ou AAAA")
-            if "fim" in cob and (
-                fim is None or not (fim == "em-curso" or _PERIOD.match(fim))
-            ):
-                problems.append(
-                    f"cobertura.fim: {fim!r} não é AAAA-MM, AAAA nem 'em-curso'"
-                )
-
-    # granularidade
-    espacial = temporal = None
-    gran = d.get("granularidade")
-    if "granularidade" in d:
-        if not isinstance(gran, dict) or not {"espacial", "temporal"} <= gran.keys():
-            problems.append("granularidade: deve ter 'espacial' e 'temporal'")
-        else:
-            espacial = _text(gran["espacial"])
-            temporal = _text(gran["temporal"])
-
-    # lake
-    estado = ""
-    particoes: list[str] = []
-    chave: list[str] = []
-    colunas: int | None = None
-    falta: str | None = None
-    lake = d.get("lake")
-    if "lake" in d:
-        if not isinstance(lake, dict):
-            problems.append("lake: deve ter estado, particoes, chave e colunas")
-        else:
-            for key in ("estado", "particoes", "chave", "colunas"):
-                if key not in lake:
-                    problems.append(f"lake.{key}: ausente")
-            estado = str(lake.get("estado") or "")
-            if lake.get("falta") is not None:
-                value = lake["falta"]
-                if isinstance(value, (dict, list)) or not str(value).strip():
-                    problems.append("lake.falta: deve ser um texto não vazio")
-                else:
-                    falta = str(value).strip()
-            if "estado" in lake and estado not in LAKE_ESTADOS:
-                problems.append(
-                    f"lake.estado: {estado!r} fora de {', '.join(LAKE_ESTADOS)}"
-                )
-            for key, target in (("particoes", particoes), ("chave", chave)):
-                value = lake.get(key)
-                if key not in lake:
-                    continue
-                if value is None:
-                    if estado == "convertido":
-                        problems.append(f"lake.{key}: deve ser uma lista")
-                elif not isinstance(value, list) or not all(
-                    isinstance(v, str) for v in value
-                ):
-                    problems.append(f"lake.{key}: deve ser uma lista de nomes")
-                else:
-                    target.extend(value)
-            if "colunas" in lake:
-                value = lake["colunas"]
-                if value is None:
-                    if estado == "convertido":
-                        problems.append("lake.colunas: deve ser um inteiro")
-                elif isinstance(value, bool) or not isinstance(value, int):
-                    problems.append("lake.colunas: deve ser um inteiro")
-                else:
-                    colunas = value
-
-    # unidades_de_medida (opcional)
-    unidades: dict[str, str] | None = None
-    um = d.get("unidades_de_medida")
-    if um is not None:
-        if not isinstance(um, dict):
-            problems.append("unidades_de_medida: deve ser coluna -> unidade")
-        else:
-            unidades = {str(k): str(v) for k, v in um.items()}
-
-    # dados_pessoais
-    pessoais: list[dict[str, str]] | None = None
-    dp = d.get("dados_pessoais")
-    if "dados_pessoais" in d:
-        if dp == "nenhum":
-            pessoais = None
-        elif isinstance(dp, list) and dp:
-            pessoais = []
-            for item in dp:
-                if (
-                    isinstance(item, dict)
-                    and item.get("coluna")
-                    and item.get("categoria")
-                ):
-                    pessoais.append(
-                        {
-                            "coluna": str(item["coluna"]),
-                            "categoria": str(item["categoria"]),
-                        }
-                    )
-                else:
-                    problems.append(
-                        "dados_pessoais: cada item deve ter 'coluna' e 'categoria'"
-                    )
-                    break
-        else:
-            problems.append(
-                "dados_pessoais: use 'nenhum' ou a lista de {coluna, categoria}"
-            )
-
-    # eras
-    eras: list[dict[str, str]] = []
-    raw_eras = d.get("eras")
-    if "eras" in d:
-        if not isinstance(raw_eras, list):
-            problems.append("eras: deve ser uma lista (vazia se não houver quebras)")
-        else:
-            for item in raw_eras:
-                desde = _text(item.get("desde")) if isinstance(item, dict) else None
-                mudanca = _text(item.get("mudanca")) if isinstance(item, dict) else None
-                if not desde or not mudanca or not _PERIOD.match(desde):
-                    problems.append(
-                        "eras: cada item deve ter 'desde' (AAAA-MM) e 'mudanca'"
-                    )
-                    break
-                eras.append({"desde": desde, "mudanca": mudanca})
-
-    # revisado_em
-    revisado = _text(d.get("revisado_em"))
-    if "revisado_em" in d and (revisado is None or not _ISO_DATE.match(revisado)):
-        problems.append(f"revisado_em: {revisado!r} não é AAAA-MM-DD")
-        revisado = None
-
-    if problems or None in (id_, fonte, titulo, resumo, versao) or revisado is None:
+    campos, problems = ler_campos(d)
+    textos = ("id", "fonte", "titulo", "resumo", "versao_fetcher")
+    if (
+        problems
+        or any(campos[k] is None for k in textos)
+        or campos["revisado_em"] is None
+    ):
         return None, problems
-    assert id_ and fonte and titulo and resumo and versao and revisado
-    header = DatasetDocHeader(
-        id=id_,
-        fonte=fonte,
-        titulo=titulo,
-        resumo=resumo,
-        orgao=orgao,
-        pagina_oficial=pagina,
-        licenca=licenca,
-        periodicidade=periodicidade,
-        cobertura_inicio=inicio,
-        cobertura_fim=fim,
-        unidade=unidade,
-        granularidade_espacial=espacial,
-        granularidade_temporal=temporal,
-        formato_bruto=formato,
-        lake_estado=estado,
-        lake_particoes=particoes,
-        lake_chave=chave,
-        lake_colunas=colunas,
-        unidades_de_medida=unidades,
-        dados_pessoais=pessoais,
-        eras=eras,
-        revisado_em=revisado,
-        versao_fetcher=versao,
-        raw=d,
-        colecao=colecao,
-        lake_falta=falta,
-    )
-    return header, problems
+    return DatasetDocHeader(**campos, raw=d), problems
 
 
 def parse_dataset_page(path: Path | str) -> tuple[DatasetDocHeader, list[str]]:
