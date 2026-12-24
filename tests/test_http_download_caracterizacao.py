@@ -1425,6 +1425,8 @@ def _zip_bytes() -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         info = zipfile.ZipInfo("dados.csv", date_time=(2026, 1, 1, 0, 0, 0))
+        # Fixo: o padrão depende do sistema (0 no Windows) e muda os bytes do ZIP.
+        info.create_system = 3
         zf.writestr(info, CORPO)
     return buf.getvalue()
 
@@ -1677,9 +1679,14 @@ _HEADERS_VISTOS = {
     "accept-language",
 }
 
+_SOB_A_RAIZ = re.compile(r"<ROOT>[^\s'\"]*")
+
 
 def _txt(valor: str, root: Path) -> str:
-    valor = valor.replace(str(root), "<ROOT>")
+    # O caminho aparece com o separador do sistema e também na forma POSIX; depois
+    # da raiz, o separador é sempre gravado como "/".
+    valor = valor.replace(str(root), "<ROOT>").replace(root.as_posix(), "<ROOT>")
+    valor = _SOB_A_RAIZ.sub(lambda m: m.group(0).replace("\\", "/"), valor)
     valor = _ALEATORIO.sub(r"\1<ALEATORIO>\2", valor)
     return _DECORRIDO.sub("elapsed=<T>", valor)
 
