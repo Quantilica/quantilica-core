@@ -22,6 +22,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import httpx2
 import pytest
 from test_http_download_caracterizacao import CENARIOS, REGERAR, executar
 
@@ -62,6 +63,24 @@ def test_o_dourado_assincrono_nao_tem_cenario_orfao() -> None:
         pytest.skip("regravando o dourado")
     esperado = json.loads(DOURADO.read_text(encoding="utf-8"))
     assert sorted(esperado) == sorted(CENARIOS)
+
+
+def test_pedaco_vazio_do_corpo_e_ignorado(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dourado: dict
+) -> None:
+    """Um pedaço vazio entre os do corpo não muda o que fica em disco."""
+    if REGERAR:
+        pytest.skip("regravando o dourado")
+    original = httpx2.Response.aiter_bytes
+
+    async def com_vazios(self, chunk_size=None):
+        async for pedaco in original(self, chunk_size):
+            yield b""
+            yield pedaco
+
+    monkeypatch.setattr(httpx2.Response, "aiter_bytes", com_vazios)
+    obtido = executar("novo_completo", tmp_path, monkeypatch, assincrono=True)
+    assert obtido == dourado["novo_completo"]
 
 
 def test_execucao_assincrona_e_deterministica(tmp_path: Path, monkeypatch) -> None:
