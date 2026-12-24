@@ -206,12 +206,12 @@ def _checar_dataset(ctx: _Contexto, dataset: str) -> None:
     if header.so_bruto:
         _checar_so_bruto(relatorio, pagina)
         return
+    # Só sobram ``convertido`` e ``parcial``: ``parse_dataset_page`` recusa
+    # qualquer outro ``lake.estado``.
     if header.parcial and not header.lake_falta:
         relatorio.new(
             pagina.rel, "estado parcial sem lake.falta (o que falta converter)"
         )
-    if not (header.convertido or header.parcial):
-        return
     _checar_lake(ctx, pagina)
 
 
