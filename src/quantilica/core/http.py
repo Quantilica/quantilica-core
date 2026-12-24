@@ -2284,7 +2284,7 @@ class AsyncHttpClient:
         ):
             try:
                 head = await self.head_or_get(url, params=params, headers=headers)
-            except FetchError as exc:
+            except (FetchError, RetryError) as exc:
                 self.logger.debug(
                     f"Could not check freshness for {target.name} ({exc}); "
                     "will (re)download"

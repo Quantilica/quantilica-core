@@ -367,8 +367,8 @@ def novo_head_404_segue_para_o_get() -> Spec:
 
 
 @cenario
-def novo_head_503_esgota_e_aborta() -> Spec:
-    """O HEAD que dá 503 em todas as tentativas aborta o download (RetryError)."""
+def novo_head_503_esgota_e_segue_para_o_get() -> Spec:
+    """O HEAD que dá 503 em todas as tentativas é "sem informação": o GET baixa."""
     return Spec(servidor(entrega(), head=head_status(503)))
 
 
@@ -386,7 +386,7 @@ def novo_head_503_com_retry_after_depois_ok() -> Spec:
 
 
 @cenario
-def novo_head_erro_de_conexao_esgota() -> Spec:
+def novo_head_erro_de_conexao_esgota_e_segue_para_o_get() -> Spec:
     return Spec(servidor(entrega(), head=levanta(lambda: httpx2.ConnectError("boom"))))
 
 
@@ -1135,7 +1135,7 @@ def novo_ritmo_do_host_pausa_entre_os_pedidos() -> Spec:
 
 
 @cenario
-def novo_cliente_com_attempts_um_e_head_falhando_aborta() -> Spec:
+def novo_cliente_com_attempts_um_e_head_falhando_segue_para_o_get() -> Spec:
     return Spec(servidor(entrega(), head=head_status(503)), client={"attempts": 1})
 
 

@@ -465,14 +465,15 @@ def _check_received_size(client: HttpClient, p: DownloadParams, tx: _Transfer) -
 def _skip_if_fresh(client: HttpClient, p: DownloadParams) -> Path | None:
     """O alvo, se o arquivo (ou só o sidecar) já está atualizado; senão ``None``.
 
-    Um HEAD que falha não impede o download (devolve ``None``). Com ``force`` o
-    HEAD é feito mesmo assim, mas o veredito é ignorado. Quando pula, enriquece o
-    sidecar com o que o HEAD ensinou.
+    Um HEAD que falha (erro definitivo, ou erro transitório depois de esgotadas as
+    tentativas) não impede o download: é "sem informação" e devolve ``None``. Com
+    ``force`` o HEAD é feito mesmo assim, mas o veredito é ignorado. Quando pula,
+    enriquece o sidecar com o que o HEAD ensinou.
     """
     target = p.target
     try:
         head = client.head_or_get(p.url, params=p.params, headers=p.headers)
-    except FetchError as exc:
+    except (FetchError, RetryError) as exc:
         client.logger.debug(
             f"Could not check freshness for {target.name} ({exc}); will (re)download"
         )

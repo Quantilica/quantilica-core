@@ -1,0 +1,211 @@
+"""Defeitos do ``download_with_manifest`` achados na divisão e agora corrigidos.
+
+Cada teste descreve o comportamento CERTO. Os cenários do dourado
+(``test_http_download_caracterizacao.py``) fixam o resultado completo; aqui estão
+as afirmações diretas, nas versões síncrona e assíncrona.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+import httpx2
+import pytest
+
+from quantilica.core.http import AsyncHttpClient, HttpClient
+from quantilica.core.retry import RetryError
+
+URL = "https://srv.test/dados/dados.csv"
+PIECE = 128
+CORPO = b"a;b\n" + b"".join(b"%d;%d\n" % (i, i * i) for i in range(1, 200))
+ETAG = '"abc123"'
+LM = "Wed, 21 Oct 2026 07:28:00 GMT"
+CORTE = 900
+
+
+class _Corpo(httpx2.SyncByteStream, httpx2.AsyncByteStream):
+    """Corpo em pedaços que pode terminar em erro (síncrono e assíncrono)."""
+
+    def __init__(
+        self, dados: bytes, erro: Callable[[], BaseException] | None = None
+    ) -> None:
+        self.dados = dados
+        self.erro = erro
+
+    def __iter__(self):
+        for i in range(0, len(self.dados), PIECE):
+            yield self.dados[i : i + PIECE]
+        if self.erro is not None:
+            raise self.erro()
+
+    async def __aiter__(self):
+        for i in range(0, len(self.dados), PIECE):
+            yield self.dados[i : i + PIECE]
+        if self.erro is not None:
+            raise self.erro()
+
+
+def _get(
+    corpo: bytes = CORPO,
+    *,
+    cut: int | None = None,
+    erro: Callable[[], BaseException] | None = None,
+    extra: dict[str, str] | None = None,
+    antes: Callable[[], None] | None = None,
+    validators: bool = True,
+) -> Callable[[httpx2.Request], httpx2.Response]:
+    """GET que honra ``Range`` e entrega ``corpo`` (cortado em ``cut``, e ``erro``)."""
+
+    def handler(req: httpx2.Request) -> httpx2.Response:
+        if antes is not None:
+            antes()
+        h = {"Content-Type": "text/csv", **(extra or {})}
+        if validators:
+            h.update({"ETag": ETAG, "Last-Modified": LM})
+        inicio, status = 0, 200
+        rng = req.headers.get("Range")
+        if rng:
+            inicio = int(rng.removeprefix("bytes=").rstrip("-"))
+            status = 206
+            h["Content-Range"] = f"bytes {inicio}-{len(corpo) - 1}/{len(corpo)}"
+        parte = corpo[inicio:]
+        h["Content-Length"] = str(len(parte))
+        enviado = parte if cut is None else parte[:cut]
+        return httpx2.Response(status, headers=h, stream=_Corpo(enviado, erro))
+
+    return handler
+
+
+class _Servidor:
+    """HEAD por um comportamento; o n-ésimo GET pelo n-ésimo (o último repete)."""
+
+    def __init__(self, gets, head=None) -> None:
+        self.gets = list(gets)
+        self.head = head
+        self.pedidos: list[httpx2.Request] = []
+
+    @property
+    def n_gets(self) -> int:
+        return sum(1 for r in self.pedidos if r.method == "GET")
+
+    @property
+    def n_heads(self) -> int:
+        return sum(1 for r in self.pedidos if r.method == "HEAD")
+
+    def __call__(self, req: httpx2.Request) -> httpx2.Response:
+        self.pedidos.append(req)
+        if req.method == "HEAD":
+            if self.head is None:
+                return httpx2.Response(200)
+            return self.head(req)
+        i = sum(1 for r in self.pedidos if r.method == "GET") - 1
+        return self.gets[min(i, len(self.gets) - 1)](req)
+
+
+def _resp(status: int, **headers: str):
+    return lambda req: httpx2.Response(status, headers=headers)
+
+
+def _levanta(fabrica: Callable[[], BaseException]):
+    def handler(req: httpx2.Request) -> httpx2.Response:
+        raise fabrica()
+
+    return handler
+
+
+@pytest.fixture
+def pausas(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Troca as pausas (síncronas e assíncronas) por um registro, sem dormir."""
+    registro: list[float] = []
+    monkeypatch.setattr(time, "sleep", registro.append)
+
+    async def dorme(segundos: float) -> None:
+        registro.append(segundos)
+
+    monkeypatch.setattr(asyncio, "sleep", dorme)
+    return registro
+
+
+def _kw() -> dict:
+    return {
+        "source_id": "fonte",
+        "dataset_id": "conjunto",
+        "producer": "teste",
+        "chunk_size": PIECE,
+    }
+
+
+def _baixa(srv: _Servidor, tmp_path: Path, *, usa_async: bool, **opcoes):
+    """Roda o download (versão síncrona ou assíncrona) e devolve o caminho."""
+    alvo = tmp_path / "dados.csv"
+    kw = {**_kw(), **opcoes.pop("kwargs", {})}
+    base = {
+        "transport": httpx2.MockTransport(srv),
+        "attempts": 3,
+        "retry_base_delay": 0.0 if usa_async else 1.0,
+        **opcoes,
+    }
+    if usa_async:
+        client = AsyncHttpClient(**base)
+        return asyncio.run(client.download_with_manifest(URL, alvo, **kw))
+    return HttpClient(**base, jitter=0.0).download_with_manifest(URL, alvo, **kw)
+
+
+def _sidecar(alvo: Path) -> dict:
+    return json.loads(
+        alvo.with_name(alvo.name + ".manifest.json").read_text(encoding="utf-8")
+    )
+
+
+ASYNC = pytest.mark.parametrize("usa_async", [False, True], ids=["sync", "async"])
+
+
+# ---- 1. HEAD que falha não aborta o download --------------------------------
+
+
+@ASYNC
+@pytest.mark.parametrize(
+    "head",
+    [
+        _resp(503),
+        _levanta(lambda: httpx2.ConnectError("sem rota")),
+        _levanta(lambda: httpx2.ReadTimeout("lento")),
+        _resp(503, **{"Retry-After": "86400"}),
+    ],
+    ids=["503", "conexao", "tempo", "503-retry-after-acima-do-teto"],
+)
+def test_head_transitorio_esgotado_segue_para_o_get(
+    tmp_path: Path, pausas, usa_async: bool, head
+) -> None:
+    srv = _Servidor([_get()], head=head)
+    alvo = _baixa(srv, tmp_path, usa_async=usa_async)
+    assert alvo.read_bytes() == CORPO
+    assert srv.n_gets == 1
+    assert _sidecar(alvo)["sha256"] == hashlib.sha256(CORPO).hexdigest()
+
+
+@ASYNC
+def test_head_transitorio_e_get_tambem_falha_vale_o_erro_do_get(
+    tmp_path: Path, pausas, usa_async: bool
+) -> None:
+    srv = _Servidor([_resp(503)], head=_resp(503))
+    with pytest.raises(RetryError, match="failed after 3 attempt") as info:
+        _baixa(srv, tmp_path, usa_async=usa_async)
+    assert srv.n_gets == 3
+    assert info.value.attempts == 3
+
+
+@ASYNC
+@pytest.mark.parametrize("status", [404, 403, 410])
+def test_head_4xx_definitivo_continua_seguindo_para_o_get(
+    tmp_path: Path, pausas, usa_async: bool, status: int
+) -> None:
+    srv = _Servidor([_get()], head=_resp(status))
+    alvo = _baixa(srv, tmp_path, usa_async=usa_async)
+    assert alvo.read_bytes() == CORPO
+    assert srv.n_heads <= 2  # 403 ainda tenta o GET de sondagem do head_or_get
