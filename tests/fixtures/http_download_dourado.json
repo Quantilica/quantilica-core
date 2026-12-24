@@ -765,7 +765,7 @@
    "DEBUG HTTP Request elapsed=<T> method=HEAD status=200 url=https://srv.test/dados/dados.csv",
    "DEBUG CAS-by-SHA256 match found: dados.csv has same content as dados@20261223.csv, skipping new version creation",
    "DEBUG CAS-by-SHA256 deduplication: returning existing dados.csv instead of creating new dados@20261223.csv",
-   "INFO Neither dados.csv nor its siblings record this content for https://srv.test/dados/dados.csv: a planner that looks the confirmation up by that address will not find it",
+   "INFO Neither dados.csv nor its siblings record this content for https://srv.test/dados/dados.csv, and dados.csv could not take it as a confirmed address: a planner that looks the confirmation up by that address will not find it",
    "INFO Finished download-with-manifest elapsed=<T> target=dados@20261223.csv url=https://srv.test/dados/dados.csv"
   ],
   "pausas": [],
@@ -1135,7 +1135,7 @@
   "progresso": [],
   "retorno": "Path:arquivo.csv"
  },
- "dedup_redirecionado_sem_irmao_que_descreva_so_registra_no_log": {
+ "dedup_redirecionado_sem_irmao_que_descreva_registra_a_url_confirmada": {
   "arvore": {
    "arquivo.csv": {
     "mtime": 1792567680,
@@ -1144,6 +1144,9 @@
    },
    "arquivo.csv.manifest.json": {
     "json": {
+     "confirmed_urls": {
+      "https://srv.test/dados/arquivo-abr.csv": "<ISO-UTC>"
+     },
      "content_sha256": null,
      "dataset_id": "conjunto",
      "execution": null,
@@ -1185,7 +1188,7 @@
    "DEBUG CAS-by-SHA256 match found: arquivo.csv has same content as arquivo@20261223.csv, skipping new version creation",
    "DEBUG CAS-by-SHA256 deduplication: returning existing arquivo.csv instead of creating new arquivo@20261223.csv",
    "DEBUG Enriched source metadata of arquivo.csv",
-   "INFO Neither arquivo.csv nor its siblings record this content for https://srv.test/dados/arquivo-abr.csv: a planner that looks the confirmation up by that address will not find it",
+   "DEBUG Recorded https://srv.test/dados/arquivo-abr.csv as a confirmed address of arquivo.csv, whose sidecar and siblings do not name it",
    "INFO Finished download-with-manifest elapsed=<T> target=arquivo@20261223.csv url=https://srv.test/dados/arquivo_abr_2026.csv"
   ],
   "pausas": [],

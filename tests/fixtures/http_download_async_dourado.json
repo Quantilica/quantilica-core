@@ -1414,7 +1414,7 @@
    "deduplicate_by_sha256"
   ]
  },
- "dedup_redirecionado_sem_irmao_que_descreva_so_registra_no_log": {
+ "dedup_redirecionado_sem_irmao_que_descreva_registra_a_url_confirmada": {
   "arvore": {
    "arquivo.csv": {
     "mtime": 1792517680,

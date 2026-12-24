@@ -873,7 +873,7 @@ def dedup_redirecionado_carimba_o_irmao_que_descreve_a_url_final() -> Spec:
 
 
 @cenario
-def dedup_redirecionado_sem_irmao_que_descreva_so_registra_no_log() -> Spec:
+def dedup_redirecionado_sem_irmao_que_descreva_registra_a_url_confirmada() -> Spec:
     def seed(ctx: Ctx) -> None:
         semear(ctx.root, "arquivo.csv", url=ANTIGA, requested=ANTIGA)
 
@@ -1703,6 +1703,9 @@ def _txt(valor: str, root: Path) -> str:
 
 def _norm(obj: Any, root: Path, chave: str | None = None) -> Any:
     if isinstance(obj, dict):
+        if chave == "confirmed_urls":
+            # {endereço: hora da confirmação}: o endereço fica, a hora é carimbo.
+            return {k: _norm(v, root, "verified_at") for k, v in obj.items()}
         return {k: _norm(v, root, k) for k, v in obj.items()}
     if isinstance(obj, list):
         return [_norm(v, root) for v in obj]

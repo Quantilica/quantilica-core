@@ -7,7 +7,7 @@
  "dedup_legado_sem_carimbo_e_sem_manifesto_calcula_o_hash": "o assíncrono não tem deduplicate_by_sha256: grava uma versão nova em vez de manter a vigente",
  "dedup_o_sidecar_mantido_ja_descreve_a_url_final_nao_grava_irmao": "o assíncrono não tem deduplicate_by_sha256: grava uma versão nova em vez de manter a vigente",
  "dedup_redirecionado_carimba_o_irmao_que_descreve_a_url_final": "o assíncrono não tem deduplicate_by_sha256: grava uma versão nova em vez de manter a vigente",
- "dedup_redirecionado_sem_irmao_que_descreva_so_registra_no_log": "o assíncrono não tem deduplicate_by_sha256: grava uma versão nova em vez de manter a vigente",
+ "dedup_redirecionado_sem_irmao_que_descreva_registra_a_url_confirmada": "o assíncrono não tem deduplicate_by_sha256: grava uma versão nova em vez de manter a vigente",
  "disco_sem_espaco_com_content_length": "o assíncrono não confere o espaço livre em disco antes de gravar",
  "disco_sem_espaco_numa_retomada_conta_so_o_que_falta": "o assíncrono não confere o espaço livre em disco antes de gravar",
  "disco_sem_espaco_sem_content_length_e_sem_max_bytes_usa_a_margem": "o assíncrono não confere o espaço livre em disco antes de gravar",
