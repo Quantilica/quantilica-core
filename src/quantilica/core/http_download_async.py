@@ -4,11 +4,11 @@ Implementa :meth:`quantilica.core.http.AsyncHttpClient.download_with_manifest`.
 Espelha :mod:`quantilica.core.http_download` (a versão síncrona) e reusa as etapas
 que não dependem do tipo de cliente. O que o assíncrono faz diferente fica aqui, e
 o que ele não faz continua não sendo feito: não obedece ao ``Retry-After`` do GET,
-não confere o espaço livre em disco nem o prazo do host, não confere os bytes
-recebidos com o ``Content-Length``, não tem ``max_bytes``, ``expect_header``
-nem deduplicação, e recusa um CSV só com cabeçalho (o ``allow_header_only`` do
-``check_payload`` fica no padrão dele). Depende de :mod:`quantilica.core.http`,
-que só importa este módulo dentro do método.
+não confere o espaço livre em disco nem o prazo do host, não tem ``max_bytes``,
+``expect_header`` nem deduplicação, e recusa um CSV só com cabeçalho (o
+``allow_header_only`` do ``check_payload`` fica no padrão dele). Os bytes
+recebidos são conferidos com o ``Content-Length`` como no síncrono. Depende de
+:mod:`quantilica.core.http`, que só importa este módulo dentro do método.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ from .http import (
 from .http_download import (
     DownloadParams,
     _begin_attempt,
-    _check_implied_size,
+    _check_received_size,
     _check_resume,
     _count_resume,
     _fresh_target,
@@ -186,7 +186,7 @@ async def _fetch(
             _remember_validators(tx, response)
         try:
             await _write_body(p, tx, response, mode)
-            _check_implied_size(client, p, tx)
+            _check_received_size(client, p, tx)
         except OSError as exc:
             raise StorageError(f"Could not stream download to {p.target}") from exc
 

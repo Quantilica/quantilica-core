@@ -24,8 +24,6 @@
  "prazo_estourado_no_meio_do_corpo": "o assíncrono não aplica o prazo (deadline) da política do host",
  "prazo_estourado_numa_retomada_conta_o_tempo_desde_o_inicio": "o assíncrono não aplica o prazo (deadline) da política do host",
  "sidecar_falha_ao_carimbar_na_deduplicacao_nao_derruba_o_download": "o assíncrono não tem deduplicate_by_sha256: grava uma versão nova em vez de manter a vigente",
- "verifica_corpo_maior_que_content_length_levanta": "o assíncrono não confere os bytes recebidos com o Content-Length",
- "verifica_corpo_menor_que_content_length_levanta_sem_repetir": "o assíncrono não confere os bytes recebidos com o Content-Length",
  "verifica_expect_header_recusa": "o assíncrono não tem expect_header",
  "verifica_max_bytes_estourado_levanta_sem_repetir": "o assíncrono não tem max_bytes",
  "verifica_so_cabecalho_aceito_por_padrao": "o assíncrono chama check_payload sem allow_header_only (padrão False): arquivo só com cabeçalho é recusado"

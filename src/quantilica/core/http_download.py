@@ -572,7 +572,7 @@ def _check_deadline(p: DownloadParams, tx: _Transfer) -> None:
         )
 
 
-def _check_received_size(client: HttpClient, p: DownloadParams, tx: _Transfer) -> None:
+def _check_received_size(client: _Client, p: DownloadParams, tx: _Transfer) -> None:
     """Confere os bytes recebidos com o tamanho que a resposta afirmou."""
     if tx.expected_len > 0 and tx.downloaded != tx.total:
         raise StorageError(
