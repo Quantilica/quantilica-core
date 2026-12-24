@@ -19,11 +19,13 @@ pausas só avançam o relógio), de modo que nada depende de tempo real.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import datetime as dt
 import email.utils
 import gzip
 import hashlib
+import inspect
 import io
 import json
 import logging
@@ -42,7 +44,8 @@ from typing import Any
 import httpx2
 import pytest
 
-from quantilica.core.http import HostPolicy, HttpClient
+from quantilica.core import retry as retry_mod
+from quantilica.core.http import AsyncHttpClient, HostPolicy, HttpClient
 from quantilica.core.manifests import (
     DownloadManifest,
     SourceMetadata,
@@ -82,8 +85,11 @@ class Ctx:
         self.heads = 0
 
 
-class Corpo(httpx2.SyncByteStream):
-    """Corpo em pedaços, que pode avançar o relógio e terminar em erro."""
+class Corpo(httpx2.SyncByteStream, httpx2.AsyncByteStream):
+    """Corpo em pedaços, que pode avançar o relógio e terminar em erro.
+
+    Serve aos dois clientes: ``__iter__`` ao síncrono e ``__aiter__`` ao assíncrono.
+    """
 
     def __init__(
         self,
@@ -105,6 +111,10 @@ class Corpo(httpx2.SyncByteStream):
             yield self.dados[i : i + PIECE]
         if self.erro is not None:
             raise self.erro()
+
+    async def __aiter__(self):
+        for pedaco in self:
+            yield pedaco
 
 
 Comportamento = Callable[[httpx2.Request, Ctx], httpx2.Response]
@@ -1758,9 +1768,54 @@ class _Captura(logging.Handler):
         self.linhas.append(f"{record.levelname} {record.getMessage()}")
 
 
+def _sem_equivalente_no_assincrono(kwargs: dict[str, Any]) -> list[str]:
+    """Os argumentos do cenário que o ``download_with_manifest`` assíncrono não tem."""
+    aceitos = inspect.signature(AsyncHttpClient.download_with_manifest).parameters
+    return sorted(k for k in kwargs if k not in aceitos)
+
+
+def _chamada_sincrona(
+    spec: Spec, opcoes: dict[str, Any], alvo: Any, kwargs: dict[str, Any]
+) -> Callable[[], Path]:
+    client = HttpClient(**opcoes)
+
+    def chamar() -> Path:
+        if spec.persistente:
+            with client:
+                return client.download_with_manifest(spec.url, alvo, **kwargs)
+        return client.download_with_manifest(spec.url, alvo, **kwargs)
+
+    return chamar
+
+
+def _chamada_assincrona(
+    spec: Spec, opcoes: dict[str, Any], alvo: Any, kwargs: dict[str, Any]
+) -> Callable[[], Path]:
+    client = AsyncHttpClient(**opcoes)
+
+    async def baixar() -> Path:
+        if spec.persistente:
+            async with client:
+                return await client.download_with_manifest(spec.url, alvo, **kwargs)
+        return await client.download_with_manifest(spec.url, alvo, **kwargs)
+
+    return lambda: asyncio.run(baixar())
+
+
 def executar(
-    nome: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    nome: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    assincrono: bool = False,
 ) -> dict[str, Any]:
+    """Roda o cenário ``nome`` e devolve o retrato completo do que ficou.
+
+    Com ``assincrono=True`` o mesmo cenário (o mesmo servidor de mentira, as mesmas
+    sementes) roda contra :class:`AsyncHttpClient`. Os argumentos que o assíncrono
+    não tem (``max_bytes``, ``expect_header``...) e a opção ``jitter`` do cliente
+    são omitidos, e o retrato os lista em ``sem_equivalente``.
+    """
     root = tmp_path / "pasta"
     root.mkdir(parents=True)
     ctx = Ctx(root)
@@ -1772,8 +1827,20 @@ def executar(
         pausas.append(round(segundos, 6))
         ctx.now += segundos
 
+    async def dorme_async(segundos: float) -> None:
+        dorme(segundos)
+
     monkeypatch.setattr(time, "sleep", dorme)
-    monkeypatch.setattr(time, "monotonic", lambda: ctx.now)
+    if not assincrono:
+        # O relógio do laço de eventos é o ``time.monotonic``: o assíncrono (que
+        # não tem prazo) fica com o real.
+        monkeypatch.setattr(time, "monotonic", lambda: ctx.now)
+    else:
+        # ``async_retry_call`` fixa ``asyncio.sleep`` como padrão na definição.
+        monkeypatch.setattr(asyncio, "sleep", dorme_async)
+        monkeypatch.setitem(
+            retry_mod.async_retry_call.__kwdefaults__, "sleep", dorme_async
+        )
 
     if spec.seed is not None:
         spec.seed(ctx)
@@ -1808,7 +1875,6 @@ def executar(
         "jitter": 0.0,
     }
     opcoes.update(spec.client)
-    client = HttpClient(**opcoes)
 
     progresso: list[list[int]] = []
     kwargs: dict[str, Any] = {
@@ -1825,14 +1891,20 @@ def executar(
     if spec.alvo_str:
         alvo = str(alvo)
 
+    sem_equivalente: list[str] = []
+    if assincrono:
+        sem_equivalente = _sem_equivalente_no_assincrono(kwargs)
+        for chave in sem_equivalente:
+            del kwargs[chave]
+        opcoes.pop("jitter")
+        chamar = _chamada_assincrona(spec, opcoes, alvo, kwargs)
+    else:
+        chamar = _chamada_sincrona(spec, opcoes, alvo, kwargs)
+
     resultado: str | None = None
     excecao: dict[str, Any] | None = None
     try:
-        if spec.persistente:
-            with client:
-                devolvido = client.download_with_manifest(spec.url, alvo, **kwargs)
-        else:
-            devolvido = client.download_with_manifest(spec.url, alvo, **kwargs)
+        devolvido = chamar()
         assert isinstance(devolvido, Path)
         resultado = f"Path:{_txt(devolvido.as_posix(), root).replace('<ROOT>/', '')}"
     except BaseException as exc:  # noqa: BLE001 - o dourado grava até KeyboardInterrupt
@@ -1847,6 +1919,8 @@ def executar(
         "log": [_txt(linha, root) for linha in captura.linhas],
         "arvore": _arvore(root),
     }
+    if assincrono:
+        estado["sem_equivalente"] = sem_equivalente
     return json.loads(json.dumps(estado, sort_keys=True))
 
 
