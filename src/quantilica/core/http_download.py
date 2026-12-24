@@ -81,15 +81,8 @@ def run_download(  # noqa: C901, PLR0912, PLR0915
     """Baixa ``p.url`` para ``p.target`` com verificação, deduplicação e manifesto."""
     self = client
     url, target = p.url, p.target
-    source_id, dataset_id, producer = p.source_id, p.dataset_id, p.producer
-    params, headers = p.params, p.headers
-    force, check_size, progress = p.force, p.check_size, p.progress
-    chunk_size, max_bytes = p.chunk_size, p.max_bytes
-    expect_header, allow_header_only = p.expect_header, p.allow_header_only
-    expected_format = p.expected_format
-    deduplicate_by_sha256 = p.deduplicate_by_sha256
-    source_modified, modified_source = p.source_modified, p.modified_source
-    expected_size = p.expected_size
+    params, headers, progress = p.params, p.headers, p.progress
+    chunk_size, max_bytes, expected_size = p.chunk_size, p.max_bytes, p.expected_size
     policy = self._policy_for(url)
     start_monotonic = time.monotonic()
     with log_step(
@@ -99,39 +92,9 @@ def run_download(  # noqa: C901, PLR0912, PLR0915
         target=target.name,
         expected_exceptions=(HttpStatusError,),
     ):
-        try:
-            head = self.head_or_get(url, params=params, headers=headers)
-        except FetchError as exc:
-            self.logger.debug(
-                f"Could not check freshness for {target.name} ({exc}); "
-                "will (re)download"
-            )
-        else:
-            if not force:
-                up_to_date, ephemeral = _head_fresh(
-                    head,
-                    target,
-                    check_size=check_size,
-                    expected_size=expected_size,
-                )
-                if up_to_date:
-                    if ephemeral:
-                        self.logger.debug(
-                            f"File (ephemeral) is up to date via manifest: "
-                            f"{target.name}"
-                        )
-                    else:
-                        self.logger.debug(f"File is up to date: {target.name}")
-                    _enrich_sidecar_from_head(
-                        target,
-                        head,
-                        ephemeral=ephemeral,
-                        requested_url=_requested_url(url, params),
-                        source_modified=source_modified,
-                        modified_source=modified_source,
-                        logger=self.logger,
-                    )
-                    return target
+        fresh = _skip_if_fresh(client, p)
+        if fresh is not None:
+            return fresh
 
         outcome: dict[str, Any] = {}
 
@@ -386,75 +349,137 @@ def run_download(  # noqa: C901, PLR0912, PLR0915
                 ) from last_error
             outcome["sha256"] = digest.hexdigest()
             outcome["size_bytes"] = downloaded
-            check_payload(
-                temp_path,
-                target.name,
-                expect_header=expect_header,
-                allow_header_only=allow_header_only,
-                require_final_newline=not size_verified,
-            )
-            if expected_format is not None:
-                validate_payload_signature(temp_path, expected_format)
-
-            # CAS-by-SHA256 deduplication (remote_only policy): if enabled, check
-            # for an existing file with same content before creating a new
-            # @YYYYMMDD version.
-            if deduplicate_by_sha256:
-                existing = _find_existing_by_sha256(
-                    target, outcome["sha256"], self.logger
-                )
-                if existing is not None:
-                    self.logger.debug(
-                        f"CAS-by-SHA256 deduplication: returning existing "
-                        f"{existing.name} instead of creating new {target.name}"
-                    )
-                    # Clean up temp file
-                    with contextlib.suppress(OSError):
-                        temp_path.unlink()
-                    # Sync mtime and return existing (already has manifest)
-                    _sync_mtime_from_last_modified(
-                        existing, outcome.get("last_modified")
-                    )
-                    _enrich_sidecar_from_outcome(
-                        existing,
-                        outcome,
-                        requested_url=_requested_url(url, params),
-                        source_modified=source_modified,
-                        modified_source=modified_source,
-                        logger=self.logger,
-                    )
-                    _mark_verified(existing, self.logger)
-                    _mark_verified_sibling_for_url(
-                        existing,
-                        outcome["sha256"],
-                        outcome.get("final_url", url),
-                        self.logger,
-                    )
-                    return existing
-
+            _verify_payload(p, temp_path, size_verified=size_verified)
+            kept = _keep_identical_version(client, p, temp_path, outcome)
+            if kept is not None:
+                return kept
             temp_path.replace(target)
         finally:
             if temp_path.exists():
                 with contextlib.suppress(OSError):
                     temp_path.unlink()
 
-        _sync_mtime_from_last_modified(target, outcome.get("last_modified"))
-        # ``head`` may be unbound when the freshness check failed with
-        # a FetchError (e.g. HEAD 404/5xx) — always read headers captured
-        # from the successful GET stream in ``outcome`` instead.
-        _write_manifest(
-            target,
-            source_id=source_id,
-            dataset_id=dataset_id,
-            url=outcome.get("final_url", url),
-            sha256=outcome["sha256"],
-            size_bytes=outcome["size_bytes"],
-            producer=producer,
-            source_meta=_source_meta_from_outcome(
-                outcome,
-                requested_url=_requested_url(url, params),
-                source_modified=source_modified,
-                modified_source=modified_source,
-            ),
-        )
+        _publish(p, outcome)
         return target
+
+
+def _skip_if_fresh(client: HttpClient, p: DownloadParams) -> Path | None:
+    """O alvo, se o arquivo (ou só o sidecar) já está atualizado; senão ``None``.
+
+    Um HEAD que falha não impede o download (devolve ``None``). Com ``force`` o
+    HEAD é feito mesmo assim, mas o veredito é ignorado. Quando pula, enriquece o
+    sidecar com o que o HEAD ensinou.
+    """
+    target = p.target
+    try:
+        head = client.head_or_get(p.url, params=p.params, headers=p.headers)
+    except FetchError as exc:
+        client.logger.debug(
+            f"Could not check freshness for {target.name} ({exc}); will (re)download"
+        )
+        return None
+    if p.force:
+        return None
+    up_to_date, ephemeral = _head_fresh(
+        head, target, check_size=p.check_size, expected_size=p.expected_size
+    )
+    if not up_to_date:
+        return None
+    if ephemeral:
+        client.logger.debug(
+            f"File (ephemeral) is up to date via manifest: {target.name}"
+        )
+    else:
+        client.logger.debug(f"File is up to date: {target.name}")
+    _enrich_sidecar_from_head(
+        target,
+        head,
+        ephemeral=ephemeral,
+        requested_url=_requested_url(p.url, p.params),
+        source_modified=p.source_modified,
+        modified_source=p.modified_source,
+        logger=client.logger,
+    )
+    return target
+
+
+def _verify_payload(p: DownloadParams, temp_path: Path, *, size_verified: bool) -> None:
+    """Confere o conteúdo do temporário antes de promovê-lo (levanta se não presta)."""
+    check_payload(
+        temp_path,
+        p.target.name,
+        expect_header=p.expect_header,
+        allow_header_only=p.allow_header_only,
+        require_final_newline=not size_verified,
+    )
+    if p.expected_format is not None:
+        validate_payload_signature(temp_path, p.expected_format)
+
+
+def _keep_identical_version(
+    client: HttpClient,
+    p: DownloadParams,
+    temp_path: Path,
+    outcome: Mapping[str, Any],
+) -> Path | None:
+    """Deduplicação por sha256: a versão vigente com o mesmo conteúdo, ou ``None``.
+
+    Com ``deduplicate_by_sha256``, procura na pasta uma versão do mesmo arquivo
+    lógico com o mesmo sha256. Achando, descarta o temporário, ajusta o mtime da
+    versão mantida, completa o sidecar dela e registra a confirmação
+    (``verified_at``) nela e no irmão que descreve o endereço final.
+    """
+    if not p.deduplicate_by_sha256:
+        return None
+    existing = _find_existing_by_sha256(p.target, outcome["sha256"], client.logger)
+    if existing is None:
+        return None
+    client.logger.debug(
+        f"CAS-by-SHA256 deduplication: returning existing "
+        f"{existing.name} instead of creating new {p.target.name}"
+    )
+    # Clean up temp file
+    with contextlib.suppress(OSError):
+        temp_path.unlink()
+    # Sync mtime and return existing (already has manifest)
+    _sync_mtime_from_last_modified(existing, outcome.get("last_modified"))
+    _enrich_sidecar_from_outcome(
+        existing,
+        outcome,
+        requested_url=_requested_url(p.url, p.params),
+        source_modified=p.source_modified,
+        modified_source=p.modified_source,
+        logger=client.logger,
+    )
+    _mark_verified(existing, client.logger)
+    _mark_verified_sibling_for_url(
+        existing,
+        outcome["sha256"],
+        outcome.get("final_url", p.url),
+        client.logger,
+    )
+    return existing
+
+
+def _publish(p: DownloadParams, outcome: Mapping[str, Any]) -> None:
+    """Depois da promoção: mtime pelo ``Last-Modified`` e o sidecar do download."""
+    target = p.target
+    _sync_mtime_from_last_modified(target, outcome.get("last_modified"))
+    # ``head`` may be unbound when the freshness check failed with
+    # a FetchError (e.g. HEAD 404/5xx) — always read headers captured
+    # from the successful GET stream in ``outcome`` instead.
+    _write_manifest(
+        target,
+        source_id=p.source_id,
+        dataset_id=p.dataset_id,
+        url=outcome.get("final_url", p.url),
+        sha256=outcome["sha256"],
+        size_bytes=outcome["size_bytes"],
+        producer=p.producer,
+        source_meta=_source_meta_from_outcome(
+            outcome,
+            requested_url=_requested_url(p.url, p.params),
+            source_modified=p.source_modified,
+            modified_source=p.modified_source,
+        ),
+    )
