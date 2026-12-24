@@ -9,6 +9,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ### Alterado
 
+- **`HttpClient.download_with_manifest` dividido em etapas, sem mudança de comportamento.** O frescor (HEAD), a retomada com `Range`, a recepção e a conferência do corpo, a deduplicação por sha256 e a gravação do manifesto e do sidecar passam a ser feitas por funções pequenas no módulo interno `http_download`. A assinatura, as exceções, o texto das mensagens, a ordem das requisições e o formato do manifesto e do sidecar continuam os mesmos; nada muda para quem usa.
 - **`quantilica.core.docs` dividido em módulos menores, sem mudança de comportamento.** A leitura do cabeçalho das páginas (`parse_dataset_page`) e a verificação da pasta `docs/` (`check_fetcher_docs`) passam a ser feitas em etapas nos módulos internos `docs_cabecalho` e `docs_checagem`. A API pública de `quantilica.core.docs`, o texto e a ordem das mensagens e as exceções continuam os mesmos; nada muda para quem usa.
 
 ## [0.38.1] - 2026-12-23
