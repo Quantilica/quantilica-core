@@ -35,7 +35,7 @@ from .manifests import (
     read_sidecar_source_meta,
     write_manifest_sidecar,
 )
-from .retry import exponential_delay, retry_call
+from .retry import RetryError, exponential_delay, retry_call
 
 _logger = get_logger(__name__)
 
@@ -813,12 +813,21 @@ class FtpClient:
                             target,
                             _stream,
                             validate=lambda p: check_payload(p, target.name),
+                            # Erro de rede do RETR não é erro de disco: sobe
+                            # como transitório e o _retry repete.
+                            propagate_source_errors=True,
                         )
                     except ftplib.error_perm as exc:
                         raise FetchError(f"FTP file not found: {url}") from exc
                     outcome.update(sha256=sha256, size_bytes=size_bytes)
 
-            self._retry(_attempt)
+            try:
+                self._retry(_attempt)
+            except RetryError as exc:
+                where = url if url.startswith("ftp://") else f"ftp://{self.host}/{url}"
+                raise FetchError(
+                    f"Could not download {where} after {exc.attempts} attempt(s)"
+                ) from exc
 
             if (
                 outcome.get("mdtm") is None

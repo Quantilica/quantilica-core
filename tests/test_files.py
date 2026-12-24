@@ -1,3 +1,4 @@
+import os
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,7 @@ from quantilica.core.files import (
     sha256_bytes,
     sha256_file,
     write_bytes_atomic,
+    write_stream_atomic,
     write_text_atomic,
 )
 
@@ -760,3 +762,61 @@ def test_decompress_archive_real_7z_lixo_em_subpasta_e_removido(tmp_path):
     out = tmp_path / "out"
     assert decompress_archive(archive, out) == out / "dados.csv"
     assert not (out / "__MACOSX").exists()
+
+
+def test_write_stream_atomic_source_oserror_default_is_storage_error(
+    tmp_path: Path,
+) -> None:
+    def _source(cb) -> None:
+        cb(b"parcial")
+        raise TimeoutError("timed out")
+
+    with pytest.raises(StorageError):
+        write_stream_atomic(tmp_path / "a.bin", _source)
+    assert list(tmp_path.glob(".a.bin.*.tmp")) == []
+
+
+def test_write_stream_atomic_propagates_source_oserror_when_asked(
+    tmp_path: Path,
+) -> None:
+    def _source(cb) -> None:
+        cb(b"parcial")
+        raise TimeoutError("timed out")
+
+    with pytest.raises(TimeoutError):
+        write_stream_atomic(tmp_path / "a.bin", _source, propagate_source_errors=True)
+    assert list(tmp_path.glob(".a.bin.*.tmp")) == []
+    assert not (tmp_path / "a.bin").exists()
+
+
+def test_write_stream_atomic_chunk_write_error_stays_storage_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import errno
+
+    real_fdopen = os.fdopen
+
+    class _FullDisk:
+        def __init__(self, f) -> None:
+            self._f = f
+
+        def write(self, data: bytes) -> int:
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        def __getattr__(self, name):
+            return getattr(self._f, name)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return self._f.__exit__(*exc)
+
+    monkeypatch.setattr(os, "fdopen", lambda *a, **k: _FullDisk(real_fdopen(*a, **k)))
+    with pytest.raises(StorageError):
+        write_stream_atomic(
+            tmp_path / "a.bin",
+            lambda cb: cb(b"x"),
+            propagate_source_errors=True,
+        )
+    assert list(tmp_path.glob(".a.bin.*.tmp")) == []

@@ -119,12 +119,100 @@ def test_quit_550_does_not_invalidate_download(tmp_path: Path):
 
 
 def test_body_exception_propagates_not_masked(tmp_path: Path):
-    """Erro no corpo (RETR) propaga embrulhado — o suppress é só p/ quit()."""
-    from quantilica.core.exceptions import StorageError
+    """Erro de rede no RETR sobe como erro de busca, nunca como erro de disco."""
+    from quantilica.core.exceptions import FetchError
 
     fake = FakeFTP(retr_error=OSError("connection reset"))
-    with pytest.raises(StorageError, match="Could not write stream"):
+    with pytest.raises(FetchError, match="Could not download") as info:
         _download(_client(fake), tmp_path)
+    assert "Could not write stream" not in str(info.value)
+    assert "ftp.example.com/pub/x.dbc" in str(info.value)
+
+
+class FlakyFTP(FakeFTP):
+    """RETR que falha com ``error`` nas primeiras ``failures`` chamadas."""
+
+    def __init__(self, error: Exception, failures: int, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._error = error
+        self._failures = failures
+        self.retr_calls = 0
+
+    def retrbinary(self, cmd: str, cb, blocksize: int = 8192, rest=None) -> str:
+        self.retr_calls += 1
+        if self.retr_calls <= self._failures:
+            cb(b"par")  # a conexão cai depois de entregar parte do arquivo
+            raise self._error
+        return super().retrbinary(cmd, cb, blocksize, rest)
+
+
+def _retrying_client(fake: FakeFTP, attempts: int = 3) -> FtpClient:
+    client = FtpClient(
+        "ftp.example.com", attempts=attempts, retry_base_delay=0, retry_jitter=0
+    )
+
+    def _open():
+        fake.opens += 1
+        return fake
+
+    client._open = _open  # type: ignore[method-assign]
+    return client
+
+
+def test_network_timeout_on_retr_is_retried(tmp_path: Path):
+    fake = FlakyFTP(TimeoutError("timed out"), failures=1)
+    target = _download(_retrying_client(fake), tmp_path)
+    assert fake.retr_calls == 2
+    assert target.read_bytes() == b"helloworld"
+    assert Path(str(target) + ".manifest.json").is_file()
+    assert list(tmp_path.glob(".x.dbc.*.tmp")) == []
+
+
+def test_network_timeout_exhausts_attempts_as_fetch_error(tmp_path: Path):
+    from quantilica.core.exceptions import FetchError, StorageError
+
+    fake = FlakyFTP(TimeoutError("timed out"), failures=99)
+    with pytest.raises(FetchError, match="after 3 attempt") as info:
+        _download(_retrying_client(fake, attempts=3), tmp_path)
+    assert not isinstance(info.value, StorageError)
+    assert "Could not write stream" not in str(info.value)
+    assert "ftp.example.com/pub/x.dbc" in str(info.value)
+    assert fake.retr_calls == 3
+    assert list(tmp_path.glob(".x.dbc.*.tmp")) == []
+    assert not (tmp_path / "x.dbc").exists()
+
+
+def test_local_disk_error_is_storage_error_and_not_retried(tmp_path: Path, monkeypatch):
+    import errno
+    import os
+
+    from quantilica.core.exceptions import StorageError
+
+    real_fdopen = os.fdopen
+
+    class _FullDisk:
+        def __init__(self, f) -> None:
+            self._f = f
+
+        def write(self, data: bytes) -> int:
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        def __getattr__(self, name):
+            return getattr(self._f, name)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return self._f.__exit__(*exc)
+
+    monkeypatch.setattr(os, "fdopen", lambda *a, **k: _FullDisk(real_fdopen(*a, **k)))
+
+    fake = FakeFTP()
+    with pytest.raises(StorageError, match="Could not write stream atomically"):
+        _download(_retrying_client(fake, attempts=3), tmp_path)
+    assert fake.opens == 1
+    assert list(tmp_path.glob(".x.dbc.*.tmp")) == []
 
 
 # ---------------------------------------------------------------------------

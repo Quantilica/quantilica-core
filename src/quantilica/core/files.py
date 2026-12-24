@@ -539,6 +539,8 @@ def write_stream_atomic(
     path: str | os.PathLike[str],
     register_callback: Callable[[Callable[[bytes], None]], None],
     validate: Callable[[Path], None] | None = None,
+    *,
+    propagate_source_errors: bool = False,
 ) -> tuple[str, int]:
     """Stream data into a file atomically; return (sha256_hex, size_bytes).
 
@@ -552,6 +554,14 @@ def write_stream_atomic(
         register_callback: A function that takes a chunk-writer callback.
         validate: Called with the complete temporary file before it replaces
             ``path``; an exception leaves ``path`` untouched.
+        propagate_source_errors: By default every ``OSError`` becomes
+            :class:`StorageError`, including one raised by ``register_callback``
+            itself (a network read, for instance). With ``True``, an
+            ``OSError`` that comes from the source (not from writing to disk)
+            propagates unchanged so the caller can treat it as a fetch failure
+            and retry; failures writing, syncing, validating or replacing the
+            file are still :class:`StorageError`. The temporary file is
+            removed in both cases.
 
     Returns:
         tuple[str, int]: A tuple containing the SHA-256 digest and total bytes written.
@@ -564,6 +574,8 @@ def write_stream_atomic(
     size = 0
     fd = -1
     temp_path: Path | None = None
+    write_error: OSError | None = None  # falha de disco ao gravar um chunk
+    source_error: OSError | None = None  # falha da origem, a repassar sem embrulho
     remove_stale_atomic_temps(target)
     try:
         fd, raw_temp_path = tempfile.mkstemp(
@@ -574,12 +586,21 @@ def write_stream_atomic(
             fd = -1
 
             def _write_chunk(chunk: bytes) -> None:
-                nonlocal size
-                stream.write(chunk)
+                nonlocal size, write_error
+                try:
+                    stream.write(chunk)
+                except OSError as exc:
+                    write_error = exc
+                    raise
                 digest.update(chunk)
                 size += len(chunk)
 
-            register_callback(_write_chunk)
+            try:
+                register_callback(_write_chunk)
+            except OSError as exc:
+                if propagate_source_errors and exc is not write_error:
+                    source_error = exc
+                raise
             stream.flush()
             os.fsync(stream.fileno())
         if validate is not None:
@@ -587,6 +608,8 @@ def write_stream_atomic(
         temp_path.replace(target)
         return digest.hexdigest(), size
     except OSError as exc:
+        if exc is source_error:
+            raise
         raise StorageError(f"Could not write stream atomically: {target}") from exc
     finally:
         if fd != -1:
