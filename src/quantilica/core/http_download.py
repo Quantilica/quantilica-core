@@ -16,7 +16,7 @@ import json
 import logging
 import os
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NoReturn
@@ -53,7 +53,7 @@ from .logging import log_step
 from .retry import RetryError, exponential_delay
 from .storage import ExpectedFormat, validate_payload_signature
 
-__all__ = ["DownloadParams", "run_download"]
+__all__ = ["DownloadParams", "aread_chunks", "read_chunks", "run_download"]
 
 
 @dataclass(frozen=True)
@@ -304,6 +304,8 @@ def _fetch(
             _write_body(p, tx, response, mode)
             _check_received_size(client, p, tx)
         except OSError as exc:
+            # Only the writes: a failure reading the body arrives as an httpx2
+            # error (see ``read_chunks``), which the attempt loop retries.
             raise StorageError(f"Could not stream download to {p.target}") from exc
 
 
@@ -426,7 +428,7 @@ def _write_body(
 ) -> None:
     """Grava o corpo no temporário, com limite de bytes, prazo e ``progress``."""
     with open(tx.temp_path, mode) as stream:
-        for chunk in response.iter_bytes(chunk_size=p.chunk_size):
+        for chunk in read_chunks(response, p.chunk_size):
             if not chunk:
                 continue
             stream.write(chunk)
@@ -442,6 +444,39 @@ def _write_body(
                 p.progress(tx.downloaded, tx.total)
         stream.flush()
         os.fsync(stream.fileno())
+
+
+def _read_error(exc: OSError) -> httpx2.TransportError:
+    """O erro de rede (repetível) em que um ``OSError`` da leitura se transforma."""
+    message = str(exc) or type(exc).__name__
+    if isinstance(exc, TimeoutError):
+        return httpx2.ReadTimeout(message)
+    return httpx2.ReadError(message)
+
+
+def read_chunks(response: httpx2.Response, chunk_size: int) -> Iterator[bytes]:
+    """Os pedaços do corpo da resposta; um ``OSError`` da leitura vira erro de rede.
+
+    Um ``OSError`` (``ConnectionResetError``, ``TimeoutError``...) levantado ao LER
+    o corpo é falha de rede, transitória, e entra na política de tentativas como o
+    ``httpx2.ReadError``. Quem grava só trata como erro de disco o ``OSError`` da
+    ESCRITA, que não passa por aqui.
+    """
+    try:
+        yield from response.iter_bytes(chunk_size=chunk_size)
+    except OSError as exc:
+        raise _read_error(exc) from exc
+
+
+async def aread_chunks(
+    response: httpx2.Response, chunk_size: int
+) -> AsyncIterator[bytes]:
+    """Versão assíncrona de :func:`read_chunks`."""
+    try:
+        async for chunk in response.aiter_bytes(chunk_size=chunk_size):
+            yield chunk
+    except OSError as exc:
+        raise _read_error(exc) from exc
 
 
 def _check_deadline(p: DownloadParams, tx: _Transfer) -> None:

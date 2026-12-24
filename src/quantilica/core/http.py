@@ -1442,7 +1442,9 @@ class HttpClient:
             Path: The path to the downloaded file.
 
         Raises:
-            StorageError: If there is insufficient disk space or a stream error.
+            StorageError: If there is insufficient disk space or the file cannot
+                be written (a network error while reading the body is retried
+                like any other, resuming with ``Range`` when possible).
             IncompleteDownloadError: If the body ended short of the size the
                 server or ``expected_size`` implied.
         """
@@ -2213,6 +2215,8 @@ class AsyncHttpClient:
         Returns:
             Path: The path to the downloaded file.
         """
+        from .http_download import aread_chunks
+
         target = Path(target_path)
         with log_step(
             self.logger,
@@ -2371,8 +2375,8 @@ class AsyncHttpClient:
                                 )
                             try:
                                 with open(temp_path, mode) as stream:
-                                    async for chunk in response.aiter_bytes(
-                                        chunk_size=chunk_size
+                                    async for chunk in aread_chunks(
+                                        response, chunk_size
                                     ):
                                         if not chunk:
                                             continue

@@ -11,6 +11,7 @@ import asyncio
 import gzip
 import hashlib
 import json
+import os
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -18,6 +19,7 @@ from pathlib import Path
 import httpx2
 import pytest
 
+from quantilica.core.exceptions import StorageError
 from quantilica.core.http import AsyncHttpClient, HttpClient, IncompleteDownloadError
 from quantilica.core.retry import RetryError
 
@@ -320,3 +322,56 @@ def test_gzip_interrompido_nao_retoma_com_range_recomeca_do_zero(
         None,
     ]
     assert _sidecar(alvo)["size_bytes"] == len(CORPO)
+
+
+# ---- 3. Erro de leitura no meio do corpo é repetido -------------------------
+
+
+@ASYNC
+@pytest.mark.parametrize(
+    "erro",
+    [
+        lambda: ConnectionResetError(104, "reset by peer"),
+        lambda: TimeoutError("lento"),
+        lambda: OSError(5, "erro de E/S de rede"),
+    ],
+    ids=["reset", "timeout", "oserror"],
+)
+def test_erro_de_leitura_no_meio_do_corpo_e_repetido_com_range(
+    tmp_path: Path, pausas, usa_async: bool, erro
+) -> None:
+    srv = _Servidor([_get(cut=300, erro=erro), _get()])
+    alvo = _baixa(srv, tmp_path, usa_async=usa_async)
+    assert alvo.read_bytes() == CORPO
+    gets = [r for r in srv.pedidos if r.method == "GET"]
+    assert len(gets) == 2
+    # O iter_bytes entrega pedaços de chunk_size: os 44 bytes que sobram
+    # do corte em 300 ficam no buffer quando a leitura falha.
+    assert gets[1].headers["Range"] == "bytes=256-"
+
+
+@ASYNC
+def test_erro_de_leitura_sem_fim_esgota_as_tentativas_e_o_prazo_continua_valendo(
+    tmp_path: Path, pausas, usa_async: bool
+) -> None:
+    srv = _Servidor(
+        [_get(cut=300, erro=lambda: ConnectionResetError(104, "x"), validators=False)]
+    )
+    with pytest.raises(RetryError, match="failed after 3 attempt"):
+        _baixa(srv, tmp_path, usa_async=usa_async)
+    assert srv.n_gets == 3
+    assert list((tmp_path).glob(".dados.csv.*.tmp")) == []
+
+
+@ASYNC
+def test_erro_de_escrita_em_disco_continua_storage_error_sem_repetir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pausas, usa_async: bool
+) -> None:
+    def falha(fd: int) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(os, "fsync", falha)
+    srv = _Servidor([_get(), _get()])
+    with pytest.raises(StorageError, match="Could not stream"):
+        _baixa(srv, tmp_path, usa_async=usa_async)
+    assert srv.n_gets == 1

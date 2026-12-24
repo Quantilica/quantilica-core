@@ -1210,7 +1210,7 @@ def get_erro_de_leitura_httpx_no_meio_do_corpo() -> Spec:
 
 
 @cenario
-def estranho_oserror_no_meio_do_corpo_vira_storage_error_sem_repetir() -> Spec:
+def oserror_no_meio_do_corpo_e_repetido_com_range() -> Spec:
     return Spec(
         servidor(
             entrega(cut=300, erro=lambda: ConnectionResetError(104, "reset by peer")),
@@ -1220,7 +1220,7 @@ def estranho_oserror_no_meio_do_corpo_vira_storage_error_sem_repetir() -> Spec:
 
 
 @cenario
-def estranho_timeouterror_no_meio_do_corpo_vira_storage_error_sem_repetir() -> Spec:
+def timeouterror_no_meio_do_corpo_e_repetido_com_range() -> Spec:
     return Spec(
         servidor(
             entrega(cut=300, erro=lambda: TimeoutError("lento")),
