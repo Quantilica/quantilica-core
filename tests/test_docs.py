@@ -1267,3 +1267,262 @@ def test_legenda_nao_quebra_o_dicionario_da_pagina() -> None:
 
 def gerar_legenda_variaveis_exemplo() -> str:
     return "Cada linha é uma coluna.\n\n- **Tipo**: o tipo.\n- **Nulos**: vazio."
+
+
+# --- contrato de colunas: série anual ------------------------------------------
+
+CONTRATO_SERIE = """\
+[dataset]
+id = "vendas"
+contract_version = 2
+
+[[coluna]]
+nome = "id_venda"
+tipo = "int64"
+descricao = "Identificador da venda."
+
+[[coluna]]
+nome = "valor_ano_{ano}"
+nome_na_fonte = ["ANO {ano}"]
+anos = [2000, 2099]
+tipo = "float64"
+unidade = "R$"
+descricao = "Valor vendido em {ano}."
+
+[[coluna]]
+nome = "uf"
+tipo = "string"
+descricao = "Estado da venda."
+"""
+
+
+def esquema_serie(*anos: int, extra: tuple[str, ...] = ()) -> dict:
+    colunas = [{"nome": "id_venda", "tipos": ["int64"]}]
+    colunas += [{"nome": f"valor_ano_{a}", "tipos": ["double"]} for a in anos]
+    colunas += [{"nome": n, "tipos": ["double"]} for n in extra]
+    colunas.append({"nome": "uf", "tipos": ["string"]})
+    return {**SCHEMA, "colunas": colunas}
+
+
+def docs_com_serie(
+    root: Path,
+    schema: dict,
+    contrato: str = CONTRATO_SERIE,
+    tabela_de: dict | None = None,
+    unidades: str = "{valor: R$}",
+) -> Path:
+    """Páginas com a tabela gerada de ``tabela_de`` (por padrão, do próprio esquema)."""
+    tabela = gerar_tabela_variaveis(
+        contrato_de(contrato, root, "vendas"), tabela_de or schema
+    )
+    texto = page(variables=tabela + "\n", unidades=unidades)
+    return make_docs(root, text=texto, schema=schema)
+
+
+def erros_da_serie(docs: Path) -> str:
+    return messages(check_fetcher_docs(docs, ["vendas"], "alfa"))
+
+
+def test_ler_contrato_com_serie_marca_a_coluna(tmp_path: Path) -> None:
+    contrato = contrato_de(CONTRATO_SERIE, tmp_path, "vendas")
+    assert [c.anos for c in contrato.colunas] == [None, (2000, 2099), None]
+    assert contrato.colunas[1].nome == "valor_ano_{ano}"
+    assert contrato.colunas[1].nome_na_fonte == ("ANO {ano}",)
+
+
+def test_tabela_da_serie_tem_uma_linha_por_ano_do_esquema(tmp_path: Path) -> None:
+    contrato = contrato_de(CONTRATO_SERIE, tmp_path, "vendas")
+    schema = esquema_serie(2025, 2024)
+    schema["colunas"][1]["periodo_inicio"] = "2024"
+    schema["colunas"][1]["periodo_fim"] = "2026"
+    rows = linhas(gerar_tabela_variaveis(contrato, schema))
+    assert [r[0] for r in rows] == [
+        "`id_venda`",
+        "`valor_ano_2024`",
+        "`valor_ano_2025`",
+        "`uf`",
+    ]
+    assert rows[1] == [
+        "`valor_ano_2024`",
+        "`ANO 2024`",
+        "número",
+        "Valor vendido em 2024.",
+        "R$",
+        "—",
+    ]
+    assert rows[2][1:4] == ["`ANO 2025`", "número", "Valor vendido em 2025."]
+    assert rows[2][5] == "2024 a 2026"  # o período é o da coluna daquele ano
+
+
+def test_tabela_da_serie_sem_esquema_fica_com_o_modelo(tmp_path: Path) -> None:
+    contrato = contrato_de(CONTRATO_SERIE, tmp_path, "vendas")
+    rows = linhas(gerar_tabela_variaveis(contrato))
+    assert rows[1][:2] == ["`valor_ano_{ano}`", "`ANO {ano}`"]
+    assert [r[0] for r in linhas(gerar_tabela_variaveis(contrato, {}))] == [
+        "`id_venda`",
+        "`uf`",
+    ]
+
+
+def test_serie_coberta_pelo_esquema_passa(tmp_path: Path) -> None:
+    docs = docs_com_serie(tmp_path, esquema_serie(2023, 2024, 2025))
+    assert erros_da_serie(docs) == ""
+
+
+def test_serie_aceita_o_ano_novo_do_esquema(tmp_path: Path) -> None:
+    antigo = esquema_serie(2025, 2026)
+    novo = esquema_serie(2025, 2026, 2027)
+    assert erros_da_serie(docs_com_serie(tmp_path, novo)) == ""
+    # Esquema com o ano novo e a tabela de antes: só o dicionário reclama.
+    velho = docs_com_serie(tmp_path / "b", novo, tabela_de=antigo)
+    msg = erros_da_serie(velho)
+    assert "colunas do esquema fora do dicionário: valor_ano_2027" in msg
+    assert "não estão no contrato" not in msg
+
+
+@pytest.mark.parametrize("fora", ["valor_ano_1999", "valor_ano_2100"])
+def test_serie_nao_cobre_ano_fora_da_faixa(tmp_path: Path, fora: str) -> None:
+    schema = esquema_serie(2025, extra=(fora,))
+    docs = docs_com_serie(tmp_path, schema)
+    msg = messages(check_fetcher_docs(docs, ["vendas"], "alfa"))
+    assert (
+        "colunas do esquema docs/datasets/vendas.schema.json que não estão no "
+        f"contrato: {fora}"
+    ) in msg
+    assert "contrato que não estão no esquema" not in msg
+
+
+def test_serie_nao_cobre_ano_de_cinco_digitos_nem_outro_nome(tmp_path: Path) -> None:
+    schema = esquema_serie(2025, extra=("valor_ano_20266", "valor_ano_abcd"))
+    msg = erros_da_serie(docs_com_serie(tmp_path, schema))
+    assert "não estão no contrato: valor_ano_20266, valor_ano_abcd" in msg
+
+
+def test_serie_que_nao_cobre_nenhuma_coluna_aparece_com_o_modelo(
+    tmp_path: Path,
+) -> None:
+    docs = docs_com_serie(tmp_path, esquema_serie())
+    msg = messages(check_fetcher_docs(docs, ["vendas"], "alfa"))
+    assert (
+        "colunas do contrato que não estão no esquema "
+        "docs/datasets/vendas.schema.json: valor_ano_{ano}"
+    ) in msg
+
+
+def test_serie_com_sufixo_no_modelo(tmp_path: Path) -> None:
+    contrato = CONTRATO_SERIE.replace("valor_ano_{ano}", "{ano}_valor")
+    schema = esquema_serie()
+    schema["colunas"][1:1] = [{"nome": "2025_valor", "tipos": ["double"]}]
+    assert erros_da_serie(docs_com_serie(tmp_path, schema, contrato)) == ""
+
+
+def test_serie_sem_descricao_e_recusada(tmp_path: Path) -> None:
+    contrato = CONTRATO_SERIE.replace('descricao = "Valor vendido em {ano}."\n', "")
+    docs = docs_com_serie(tmp_path, esquema_serie(2025), contrato)
+    msg = messages(check_fetcher_docs(docs, ["vendas"], "alfa"))
+    assert "colunas do contrato sem descrição: valor_ano_{ano}" in msg
+
+
+def test_serie_confere_o_tipo_de_cada_ano(tmp_path: Path) -> None:
+    schema = esquema_serie(2024, 2025)
+    schema["colunas"][2]["tipos"] = ["string"]
+    msg = erros_da_serie(docs_com_serie(tmp_path, schema))
+    assert "variável 'valor_ano_2025'" in msg
+    assert "valor_ano_2024" not in msg
+
+
+def test_unidades_de_medida_segue_listando_cada_coluna_de_ano(tmp_path: Path) -> None:
+    """O aviso das unidades continua por coluna: o ano novo pede a linha dele."""
+    schema = esquema_serie(2024, 2025)
+    completo = docs_com_serie(
+        tmp_path, schema, unidades="{valor_ano_2024: R$, valor_ano_2025: R$}"
+    )
+    avisos = messages(check_fetcher_docs(completo, ["vendas"], "alfa"), "warning")
+    assert "unidades_de_medida" not in avisos
+    schema = esquema_serie(2024, 2025, 2027)
+    faltando = docs_com_serie(
+        tmp_path / "b", schema, unidades="{valor_ano_2024: R$, valor_ano_2025: R$}"
+    )
+    avisos = messages(check_fetcher_docs(faltando, ["vendas"], "alfa"), "warning")
+    assert avisos.endswith("não cobre colunas numéricas: valor_ano_2027")
+    assert erros_da_serie(faltando) == ""
+
+
+@pytest.mark.parametrize(
+    ("troca", "mensagem"),
+    [
+        ("anos = [2000, 2099]", "anos = 2000"),
+        ("anos = [2000, 2099]", "anos = [2000]"),
+        ("anos = [2000, 2099]", "anos = [2000, 2099, 2100]"),
+        ("anos = [2000, 2099]", 'anos = ["2000", "2099"]'),
+        ("anos = [2000, 2099]", "anos = [2000.0, 2099]"),
+        ("anos = [2000, 2099]", "anos = [true, 2099]"),
+        ("anos = [2000, 2099]", "anos = [2099, 2000]"),
+        ("anos = [2000, 2099]", "anos = [999, 2099]"),
+        ("anos = [2000, 2099]", "anos = [2000, 10000]"),
+    ],
+)
+def test_serie_com_anos_malformado_e_erro_do_contrato(
+    tmp_path: Path, troca: str, mensagem: str
+) -> None:
+    texto = CONTRATO_SERIE.replace(troca, mensagem)
+    with pytest.raises(DocFormatError, match="anos deve ser"):
+        ler_contratos(write_contrato(tmp_path, texto).parent)
+
+
+@pytest.mark.parametrize(
+    ("antes", "depois", "mensagem"),
+    [
+        ('nome = "valor_ano_{ano}"', 'nome = "valor_ano"', "nome 'valor_ano' deve ter"),
+        (
+            'nome = "valor_ano_{ano}"',
+            'nome = "{ano}_valor_{ano}"',
+            "deve ter {ano} exatamente uma vez",
+        ),
+        ('["ANO {ano}"]', '["ANO"]', "nome_na_fonte 'ANO' deve ter"),
+        ('["ANO {ano}"]', '["ANO {ano}", "Y"]', "nome_na_fonte 'Y' deve ter"),
+        ("anos = [2000, 2099]\n", "", "{ano} só vale em coluna com 'anos'"),
+        ('nome = "uf"', 'nome = "uf_{ano}"', "{ano} só vale em coluna com 'anos'"),
+    ],
+)
+def test_serie_com_marcador_errado_e_erro_do_contrato(
+    tmp_path: Path, antes: str, depois: str, mensagem: str
+) -> None:
+    texto = CONTRATO_SERIE.replace(antes, depois)
+    with pytest.raises(DocFormatError, match=mensagem.replace("{", r"\{")):
+        ler_contratos(write_contrato(tmp_path, texto).parent)
+
+
+def test_serie_invalida_vira_problema_do_contrato_e_nao_excecao(
+    tmp_path: Path,
+) -> None:
+    docs = make_docs(tmp_path)
+    write_contrato(tmp_path, CONTRATO_SERIE.replace("[2000, 2099]", "[2099, 2000]"))
+    msg = messages(check_fetcher_docs(docs, ["vendas"], "alfa"))
+    assert "contrato de colunas inválido" in msg
+    assert "coluna 'valor_ano_{ano}'" in msg and "anos deve ser" in msg
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        '[[coluna]]\nnome = "valor_ano_2005"\ntipo = "float64"\ndescricao = "x"\n',
+        '[[coluna]]\nnome = "valor_ano_{ano}"\nnome_na_fonte = ["Y {ano}"]\n'
+        'anos = [2090, 2099]\ntipo = "float64"\ndescricao = "x"\n',
+    ],
+)
+def test_serie_que_colide_com_outra_coluna_e_erro(tmp_path: Path, extra: str) -> None:
+    with pytest.raises(DocFormatError, match="produzida por"):
+        ler_contratos(write_contrato(tmp_path, CONTRATO_SERIE + "\n" + extra).parent)
+
+
+def test_series_com_nomes_diferentes_nao_colidem(tmp_path: Path) -> None:
+    outra = '[[coluna]]\nnome = "custo_{ano}"\nnome_na_fonte = ["C {ano}"]\n'
+    outra += 'anos = [2000, 2099]\ntipo = "float64"\ndescricao = "c"\n'
+    contrato = contrato_de(CONTRATO_SERIE + "\n" + outra, tmp_path, "vendas")
+    assert [c.anos for c in contrato.colunas] == [
+        None,
+        (2000, 2099),
+        None,
+        (2000, 2099),
+    ]

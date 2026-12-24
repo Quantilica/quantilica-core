@@ -111,7 +111,9 @@ estes **erros** (a transição é por fetcher: sem contrato nada muda):
 
 - as colunas do contrato diferem exatamente das do ``<id>.schema.json``
   (ignorando as colunas reservadas do motor ``_origem``, ``geom_*`` e ``bbox_*``
-  e as partições);
+  e as partições). Uma série anual (``anos = [2000, 2099]``, ``{ano}`` no ``nome``)
+  cobre as colunas do esquema que o modelo gera com ano dentro de ``anos`` e
+  precisa cobrir ao menos uma; a tabela ``Variáveis`` tem uma linha por ano;
 - a coluna ``Tipo`` do dicionário é incompatível com o tipo Arrow do esquema
   (``string`` é ``texto``; ``int*``, ``inteiro``; ``float``/``double``, ``número``
   ou ``decimal``; ``decimal128``, ``decimal``; ``date32``, ``data``;
@@ -144,6 +146,12 @@ from quantilica.core.docs_cabecalho import (  # noqa: F401
     ler_campos,
 )
 from quantilica.core.docs_cabecalho import texto as _text  # noqa: F401
+from quantilica.core.docs_serie import (
+    colunas_concretas,
+    conferir_nomes,
+    erros_de_colisao,
+    ler_anos,
+)
 from quantilica.core.identifiers import check_dataset_id  # noqa: F401
 from quantilica.core.lake_profile import (
     _hive_keys,
@@ -685,6 +693,7 @@ class ColunaContrato:
     formato: str | None = None
     descricao: str | None = None
     unidade: str | None = None
+    anos: tuple[int, int] | None = None  # série anual: ``nome`` é o modelo com {ano}
 
     @property
     def tipo_legivel(self) -> str:
@@ -784,6 +793,9 @@ def _ler_contrato(path: Path) -> ContratoColunas:
             _tipo_legivel(tipo)
         except DocFormatError as exc:
             raise DocFormatError([f"{where}: coluna {nome!r}: {exc}"]) from None
+        anos, erros = ler_anos(col, nome, fonte)
+        if erros:
+            raise DocFormatError([f"{where}: coluna {nome!r}: {e}" for e in erros])
         colunas.append(
             ColunaContrato(
                 nome=nome,
@@ -792,8 +804,11 @@ def _ler_contrato(path: Path) -> ContratoColunas:
                 formato=_texto_opcional(col.get("formato")),
                 descricao=_texto_opcional(col.get("descricao")),
                 unidade=_texto_opcional(col.get("unidade")),
+                anos=anos,
             )
         )
+    if colisoes := erros_de_colisao(colunas):
+        raise DocFormatError([f"{where}: {e}" for e in colisoes])
     versao = dataset.get("contract_version")
     return ContratoColunas(
         dataset_id=dataset_id,
@@ -866,12 +881,14 @@ def gerar_tabela_variaveis(
 ) -> str:
     """Tabela Markdown ``Variáveis`` derivada do contrato (sem quebra final).
 
-    Uma linha por coluna do contrato, na ordem dele: ``Coluna no lake`` é o
-    ``nome``; ``Na fonte`` lista os ``nome_na_fonte`` separados por `` / ``;
-    ``Tipo`` é o tipo em português (:data:`TIPOS_LEGIVEIS`); ``Descrição`` e
-    ``Unidade / códigos`` vêm de ``descricao`` e ``unidade``; ``Período`` é o
-    ``periodo_inicio a periodo_fim`` da coluna no ``schema_json`` do dataset
-    (``—`` sem ele). Campo vazio vira ``—``.
+    Uma linha por coluna do contrato, na ordem dele (uma série anual vira uma
+    linha por ano presente no ``schema_json``, com o ano no nome, na fonte e na
+    descrição; sem ``schema_json`` fica o modelo com ``{ano}``): ``Coluna no
+    lake`` é o ``nome``; ``Na fonte`` lista os ``nome_na_fonte`` separados por
+    `` / ``; ``Tipo`` é o tipo em português (:data:`TIPOS_LEGIVEIS`);
+    ``Descrição`` e ``Unidade / códigos`` vêm de ``descricao`` e ``unidade``;
+    ``Período`` é o ``periodo_inicio a periodo_fim`` da coluna no ``schema_json``
+    do dataset (``—`` sem ele). Campo vazio vira ``—``.
     """
     periodos = {
         str(c.get("nome")): c
@@ -882,7 +899,7 @@ def gerar_tabela_variaveis(
         "| " + " | ".join(VARIAVEIS_CABECALHO) + " |",
         "|" + "---|" * len(VARIAVEIS_CABECALHO),
     ]
-    for col in contrato.colunas:
+    for col in colunas_concretas(contrato.colunas, schema_json):
         fonte = " / ".join(f"`{n}`" for n in col.nome_na_fonte) or None
         cells = (
             f"`{col.nome}`",
@@ -1058,26 +1075,9 @@ def _conferir_contrato(
     page_text: str,
 ) -> list[str]:
     """Achados do dataset com contrato (a), (b) e (c) do docstring do módulo."""
-    out: list[str] = []
     schema_cols = [str(c["nome"]) for c in schema["colunas"]]
     ignoradas = parts | {c for c in schema_cols if _reservada(c)}
-    do_contrato = [c.nome for c in contrato.colunas if c.nome not in ignoradas]
-    do_schema = [c for c in schema_cols if c not in ignoradas]
-    so_contrato = [c for c in do_contrato if c not in do_schema]
-    so_schema = [c for c in do_schema if c not in do_contrato]
-    if so_contrato:
-        out.append(
-            f"colunas do contrato que não estão no esquema {rel_schema}: "
-            + ", ".join(so_contrato)
-        )
-    if so_schema:
-        out.append(
-            f"colunas do esquema {rel_schema} que não estão no contrato: "
-            + ", ".join(so_schema)
-        )
-    vazias = [c.nome for c in contrato.colunas if not (c.descricao or "").strip()]
-    if vazias:
-        out.append("colunas do contrato sem descrição: " + ", ".join(vazias))
+    out = conferir_nomes(rel_schema, contrato.colunas, schema_cols, ignoradas)
 
     table = _variables_rows(page_text)
     if table is None:
