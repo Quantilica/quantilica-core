@@ -61,7 +61,7 @@ def ler_campos(d: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     for key in _OBRIGATORIOS:
         if key not in d:
             problems.append(f"campo obrigatório ausente: {key}")
-    campos = {
+    campos: dict[str, Any] = {
         key: _texto_obrigatorio(d, key, nullable, problems) for key, nullable in _TEXTOS
     }
     campos.update(_cobertura(d, problems))

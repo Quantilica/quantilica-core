@@ -132,12 +132,19 @@ import re
 import tomllib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime  # noqa: F401
 from pathlib import Path
 from typing import Any
 
-from quantilica.core.docs_cabecalho import LAKE_ESTADOS, ler_campos
-from quantilica.core.identifiers import check_dataset_id
+# Os nomes com ``noqa`` já foram deste módulo: seguem importáveis daqui.
+from quantilica.core.docs_cabecalho import (  # noqa: F401
+    _ISO_DATE,
+    _PERIOD,
+    LAKE_ESTADOS,
+    ler_campos,
+)
+from quantilica.core.docs_cabecalho import texto as _text  # noqa: F401
+from quantilica.core.identifiers import check_dataset_id  # noqa: F401
 from quantilica.core.lake_profile import (
     _hive_keys,
     _is_mes_zero,
@@ -1183,240 +1190,12 @@ def check_fetcher_docs(
     fetcher); ``{}`` desliga. Dataset com contrato recebe as checagens do
     docstring do módulo, sempre como erro; sem contrato nada muda.
     """
-    docs_dir = Path(docs_dir)
-    problems: list[DocProblem] = []
+    # Importado aqui porque ``docs_checagem`` importa este módulo.
+    from quantilica.core.docs_checagem import verificar_docs
 
-    def err(path: str, msg: str) -> None:
-        problems.append(DocProblem(path, msg))
-
-    def warn(path: str, msg: str) -> None:
-        problems.append(DocProblem(path, msg, "warning"))
-
-    def new(path: str, msg: str) -> None:
-        """Regra nova: aviso por padrão, erro com ``strict``."""
-        (err if strict else warn)(path, msg)
-
-    def id_check(path: str, dataset_id: str, collection: str | None) -> None:
-        for p in check_dataset_id(
-            dataset_id, source_id=source_id, collection=collection, strict=strict
-        ):
-            new(path, f"identificador ({p.rule}): {p.subject}: {p.message}")
-
-    mapa_contratos: Mapping[str, ContratoColunas] = {}
-    try:
-        if contratos is None:
-            mapa_contratos = contratos_do_repositorio(docs_dir.parent)
-        elif isinstance(contratos, Mapping):
-            mapa_contratos = contratos
-        else:
-            mapa_contratos = ler_contratos(contratos)
-    except (DocFormatError, ValueError) as exc:
-        err("contratos", f"contrato de colunas inválido: {exc}")
-
-    if not (docs_dir / "README.md").is_file():
-        err("docs/README.md", "página da fonte ausente")
-
-    datasets_dir = docs_dir / "datasets"
-    declared = sorted(set(datasets))
-    pages = (
-        {p.stem: p for p in datasets_dir.glob("*.md")} if datasets_dir.is_dir() else {}
+    return verificar_docs(
+        docs_dir, datasets, source_id, strict=strict, contratos=contratos
     )
-    for dataset in declared:
-        if dataset not in pages:
-            err(f"docs/datasets/{dataset}.md", "dataset declarado sem página")
-            id_check(f"docs/datasets/{dataset}.md", dataset, None)
-    for dataset in sorted(mapa_contratos):
-        if dataset not in pages and dataset not in declared:
-            err(
-                f"docs/datasets/{dataset}.md",
-                "contrato de colunas sem página do dataset",
-            )
-
-    # Páginas lidas uma vez. Página fora da declaração só é aceita se for
-    # ``catalogado`` (conhecido e não coletado).
-    parsed: dict[str, tuple[DatasetDocHeader, list[str]]] = {}
-    to_check: list[str] = []
-    for stem in sorted(pages):
-        if stem in declared:
-            to_check.append(stem)
-            continue
-        try:
-            header_, titles_ = parse_dataset_page(pages[stem])
-        except DocFormatError:
-            err(f"docs/datasets/{stem}.md", "página sem dataset correspondente")
-            continue
-        if header_.catalogado or header_.so_bruto:
-            # Fora do lake por definição: o conversor só declara o que grava.
-            parsed[stem] = (header_, titles_)
-            to_check.append(stem)
-        else:
-            err(f"docs/datasets/{stem}.md", "página sem dataset correspondente")
-
-    for dataset in to_check:
-        page = pages[dataset]
-        rel = f"docs/datasets/{page.name}"
-        if dataset in parsed:
-            header, titles = parsed[dataset]
-        else:
-            try:
-                header, titles = parse_dataset_page(page)
-            except DocFormatError as exc:
-                for message in exc.problems:
-                    err(rel, message)
-                id_check(rel, dataset, None)
-                continue
-
-        if header.id != dataset:
-            err(rel, f"id {header.id!r} diferente do nome do arquivo {dataset!r}")
-        if header.fonte != source_id:
-            err(rel, f"fonte {header.fonte!r} diferente da fonte {source_id!r}")
-        id_check(rel, dataset, header.colecao)
-
-        missing = [s for s in REQUIRED_SECTIONS if s not in titles]
-        if missing:
-            err(rel, "seções ausentes: " + ", ".join(missing))
-        else:
-            order = [t for t in titles if t in REQUIRED_SECTIONS]
-            if order != list(REQUIRED_SECTIONS):
-                err(
-                    rel,
-                    "seções fora de ordem: esperado "
-                    + " > ".join(REQUIRED_SECTIONS)
-                    + "; encontrado "
-                    + " > ".join(order),
-                )
-        text = page.read_text(encoding="utf-8")
-        if FICHA_MARKER not in text:
-            err(rel, f"marcador {FICHA_MARKER} ausente")
-
-        schema_path = datasets_dir / f"{dataset}.schema.json"
-        rel_schema = f"docs/datasets/{schema_path.name}"
-
-        if header.catalogado:
-            if dataset in declared:
-                new(
-                    rel,
-                    "dataset catalogado declarado pelo conversor; "
-                    "catalogado é conhecido e não coletado",
-                )
-            if schema_path.is_file():
-                new(rel_schema, "dataset catalogado não pode ter esquema de referência")
-            continue
-
-        if header.so_bruto:
-            if dataset in declared:
-                new(
-                    rel,
-                    "dataset so-bruto declarado pelo conversor; o conversor declara "
-                    "só o que grava no lake",
-                )
-            if schema_path.is_file():
-                new(rel_schema, "dataset so-bruto não tem esquema de referência")
-            continue
-
-        if header.parcial and not header.lake_falta:
-            new(rel, "estado parcial sem lake.falta (o que falta converter)")
-
-        if not (header.convertido or header.parcial):
-            continue
-
-        # ``parcial`` tem as mesmas verificações de ``convertido``, mas como
-        # regra nova: aviso por padrão, erro com ``strict``.
-        chk = err if header.convertido else new
-
-        if not schema_path.is_file():
-            chk(rel_schema, f"dataset {header.lake_estado} sem esquema de referência")
-            continue
-        schema, bad = _load_schema(schema_path)
-        if schema is None:
-            chk(rel_schema, bad or "esquema inválido")
-            continue
-
-        if list(header.lake_particoes) != list(schema["particoes"]):
-            chk(
-                rel,
-                f"partições do cabeçalho {header.lake_particoes} diferentes das do "
-                f"esquema {schema['particoes']}",
-            )
-
-        schema_cols = [str(c["nome"]) for c in schema["colunas"]]
-        if header.lake_colunas is not None and header.lake_colunas != len(schema_cols):
-            warn(
-                rel,
-                f"lake.colunas={header.lake_colunas}, mas o esquema tem "
-                f"{len(schema_cols)} colunas",
-            )
-
-        contrato = mapa_contratos.get(dataset)
-        reservadas = (
-            {c for c in schema_cols if _reservada(c)} if contrato is not None else set()
-        )
-
-        documented = parse_variables_table(text)
-        if documented is None:
-            if "Variáveis" in titles:
-                chk(
-                    rel,
-                    f"seção Variáveis sem tabela cuja primeira coluna é "
-                    f"'{VARIABLES_FIRST_COLUMN}'",
-                )
-        else:
-            parts = set(schema["particoes"]) | set(header.lake_particoes)
-            expected = [
-                c for c in schema_cols if c not in parts and c not in reservadas
-            ]
-            documented, trimmed = _match_trimmed_names(documented, schema_cols)
-            for written, exact in trimmed:
-                warn(
-                    rel,
-                    f"variável {written!r} difere do nome exato da coluna no lake, "
-                    f"{exact!r}, só pelos espaços das pontas; escreva `{exact}` "
-                    "(entre crases, sem espaço a mais ou a menos) na tabela de "
-                    "variáveis",
-                )
-            absent = [c for c in expected if c not in documented]
-            extra = [c for c in documented if c not in schema_cols and c not in parts]
-            if absent:
-                chk(rel, "colunas do esquema fora do dicionário: " + ", ".join(absent))
-            if extra:
-                chk(
-                    rel,
-                    "variáveis do dicionário que não estão no esquema: "
-                    + ", ".join(extra),
-                )
-
-        if contrato is not None:
-            parts_contrato = set(schema["particoes"]) | set(header.lake_particoes)
-            for message in _conferir_contrato(
-                rel_schema, contrato, schema, parts_contrato, text
-            ):
-                err(rel, message)
-
-        keys = set(header.lake_chave) | set(schema["particoes"])
-        numeric = [
-            str(c["nome"])
-            for c in schema["colunas"]
-            if str(c["nome"]) not in keys
-            and any(_NUMERIC_TYPE.match(str(t)) for t in c.get("tipos", []))
-        ]
-        measured = header.unidades_de_medida or {}
-        unmeasured = [c for c in numeric if c not in measured]
-        if unmeasured:
-            warn(
-                rel,
-                "unidades_de_medida não cobre colunas numéricas: "
-                + ", ".join(unmeasured),
-            )
-
-    if datasets_dir.is_dir():
-        for schema_file in sorted(datasets_dir.glob("*.schema.json")):
-            stem = schema_file.name.removesuffix(".schema.json")
-            if stem not in pages:
-                new(
-                    f"docs/datasets/{schema_file.name}",
-                    "esquema de referência sem página correspondente",
-                )
-    return problems
 
 
 def assert_fetcher_docs(

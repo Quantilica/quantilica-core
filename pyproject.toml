@@ -88,7 +88,6 @@ max-statements = 80
 # listada(s); os limites estão em [lint.mccabe] e [lint.pylint]. A lista só pode diminuir:
 # ao dividir a função, tire a regra do arquivo (ou rode `python infra/ruff_teto.py --apply`
 # de novo). Arquivo novo não entra: se violar, divida a função.
-"src/quantilica/core/docs.py" = ["C901", "PLR0915", "PLR0912"]
 "src/quantilica/core/files.py" = ["C901", "PLR0912"]
 "src/quantilica/core/ftp.py" = ["C901", "PLR0913"]
 "src/quantilica/core/http.py" = ["C901", "PLR0915", "PLR0912", "PLR0913"]
