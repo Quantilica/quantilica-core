@@ -19,7 +19,7 @@ import time
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NoReturn, Protocol
 
 import httpx2
 
@@ -54,6 +54,15 @@ from .retry import RetryError, _check_retry_after, exponential_delay
 from .storage import ExpectedFormat, validate_payload_signature
 
 __all__ = ["DownloadParams", "aread_chunks", "read_chunks", "run_download"]
+
+
+class _Client(Protocol):
+    """O que as etapas comuns pedem ao cliente (síncrono ou assíncrono)."""
+
+    logger: logging.Logger
+    attempts: int
+    max_resumes: int
+    retry_base_delay: float
 
 
 @dataclass(frozen=True)
@@ -184,18 +193,37 @@ def _download_and_promote(
     return None
 
 
-def _raise_exhausted(client: HttpClient, tx: _Transfer) -> NoReturn:
+def _raise_exhausted(
+    client: _Client, tx: _Transfer, *, noun: str = "Operation"
+) -> NoReturn:
     """As tentativas acabaram sem sucesso: o erro mais informativo."""
     if isinstance(tx.last_error, IncompleteDownloadError):
         raise tx.last_error
     raise RetryError(
-        f"Operation failed after {client.attempts} attempt(s)",
+        f"{noun} failed after {client.attempts} attempt(s)",
         attempts=client.attempts,
     ) from tx.last_error
 
 
 def _attempt_round(client: HttpClient, p: DownloadParams, tx: _Transfer) -> _Next:
     """Uma tentativa de GET (com ``Range`` se há parcial) e o que fazer depois."""
+    req_headers = _begin_attempt(p, tx)
+    try:
+        _fetch(client, p, tx, req_headers)
+    except HttpStatusError as exc:
+        decision = _on_status_error(client, p, tx, exc)
+        if decision is not None:
+            return decision
+    except (*DEFAULT_RETRY_EXCEPTIONS, IncompleteDownloadError) as exc:
+        _record_transient(tx, exc)
+    else:
+        tx.succeeded = True
+        return _Next.STOP
+    return _after_failure(client, p, tx)
+
+
+def _begin_attempt(p: DownloadParams, tx: _Transfer) -> dict[str, str]:
+    """Abre a tentativa: os cabeçalhos do GET (com ``Range`` se há parcial)."""
     tx.start_downloaded = tx.downloaded
     tx.restarted = False
     req_headers = dict(p.headers or {})
@@ -205,27 +233,31 @@ def _attempt_round(client: HttpClient, p: DownloadParams, tx: _Transfer) -> _Nex
             req_headers["If-Range"] = tx.partial_validator
     if p.progress is not None:
         p.progress(tx.downloaded, tx.downloaded)
-    try:
-        _fetch(client, p, tx, req_headers)
-    except HttpStatusError as exc:
-        if exc.status_code == 416 and tx.downloaded:
-            return _range_unsatisfiable(client, p, tx, exc)
-        if exc.status_code not in RETRY_STATUS_CODES:
-            raise
-        tx.last_error = exc
-    except (*DEFAULT_RETRY_EXCEPTIONS, IncompleteDownloadError) as exc:
-        tx.last_error = exc
-        if isinstance(exc, IncompleteDownloadError) and exc.source == "changed":
-            tx.discard_partial()
-            tx.restarted = True
-    else:
-        tx.succeeded = True
-        return _Next.STOP
-    return _after_failure(client, p, tx)
+    return req_headers
+
+
+def _on_status_error(
+    client: _Client, p: DownloadParams, tx: _Transfer, exc: HttpStatusError
+) -> _Next | None:
+    """Status de erro no GET: a decisão do 416, ``None`` se repetível; senão levanta."""
+    if exc.status_code == 416 and tx.downloaded:
+        return _range_unsatisfiable(client, p, tx, exc)
+    if exc.status_code not in RETRY_STATUS_CODES:
+        raise exc
+    tx.last_error = exc
+    return None
+
+
+def _record_transient(tx: _Transfer, exc: BaseException) -> None:
+    """Falha repetível da tentativa; "changed" já descarta o parcial."""
+    tx.last_error = exc
+    if isinstance(exc, IncompleteDownloadError) and exc.source == "changed":
+        tx.discard_partial()
+        tx.restarted = True
 
 
 def _range_unsatisfiable(
-    client: HttpClient, p: DownloadParams, tx: _Transfer, exc: HttpStatusError
+    client: _Client, p: DownloadParams, tx: _Transfer, exc: HttpStatusError
 ) -> _Next:
     """416 com parcial: o offset passou do fim (a fonte encolheu?); recomeça."""
     client.logger.debug(f"Range unsatisfiable for {p.target.name}; restarting")
@@ -287,10 +319,19 @@ def _resume_after_progress(
     client: HttpClient, p: DownloadParams, tx: _Transfer
 ) -> _Next:
     """Conta uma retomada (limitada por ``max_resumes``) e espera o atraso base."""
+    _count_resume(client, p, tx)
+    time.sleep(client.retry_base_delay)
+    return _Next.AGAIN
+
+
+def _count_resume(
+    client: _Client, p: DownloadParams, tx: _Transfer, *, noun: str = "Operation"
+) -> None:
+    """Conta uma retomada e a registra; passando de ``max_resumes``, levanta."""
     tx.resumes += 1
     if tx.resumes > client.max_resumes:
         raise RetryError(
-            f"Operation exceeded {client.max_resumes} resume(s) "
+            f"{noun} exceeded {client.max_resumes} resume(s) "
             f"({tx.downloaded} bytes downloaded)",
             attempts=tx.failures + tx.resumes,
         ) from tx.last_error
@@ -299,8 +340,6 @@ def _resume_after_progress(
         f"{tx.downloaded}/{tx.total} bytes "
         f"(resume {tx.resumes}/{client.max_resumes})"
     )
-    time.sleep(client.retry_base_delay)
-    return _Next.AGAIN
 
 
 def _fetch(
@@ -325,7 +364,7 @@ def _fetch(
 
 
 def _check_resume(
-    client: HttpClient, p: DownloadParams, tx: _Transfer, response: httpx2.Response
+    client: _Client, p: DownloadParams, tx: _Transfer, response: httpx2.Response
 ) -> bool:
     """Se ``resumed``: a resposta continua o parcial; senão o parcial é descartado.
 
@@ -358,7 +397,15 @@ def _check_resume(
 
 
 def _plan_size(p: DownloadParams, tx: _Transfer, response: httpx2.Response) -> None:
-    """Tamanho esperado da resposta e checagem de espaço livre antes de gravar.
+    """Tamanho esperado da resposta e checagem de espaço livre antes de gravar."""
+    _measure_response(p, tx, response)
+    _check_disk_space(p, tx)
+
+
+def _measure_response(
+    p: DownloadParams, tx: _Transfer, response: httpx2.Response
+) -> None:
+    """Tamanho esperado da resposta, sem conferir o disco.
 
     ``tx.implied`` é o tamanho que a resposta sugere sem ``Content-Length``
     (``Content-Range``, ``ETag`` com tamanho ou o ``expected_size`` do chamador);
@@ -374,6 +421,10 @@ def _plan_size(p: DownloadParams, tx: _Transfer, response: httpx2.Response) -> N
     tx.total = tx.downloaded + tx.expected_len
     tx.implied = _implied_total(response.headers, p.expected_size)
     tx.size_verified = tx.expected_len > 0 or tx.implied is not None
+
+
+def _check_disk_space(p: DownloadParams, tx: _Transfer) -> None:
+    """Levanta ``StorageError`` se o disco não comporta o que falta baixar."""
     needed_bytes = (
         (tx.total - tx.downloaded)
         if tx.expected_len > 0
@@ -413,34 +464,45 @@ def _open_mode(tx: _Transfer, response: httpx2.Response) -> str:
     serve: levanta :class:`IncompleteDownloadError` (``source="changed"``), que
     descarta o parcial e recomeça do zero na rodada seguinte.
     """
+    mode = _resume_mode(tx, tx.temp_path.name)
+    if mode == "wb":
+        _remember_validators(tx, response)
+    return mode
+
+
+def _resume_mode(tx: _Transfer, name: str) -> str:
+    """``ab`` se há parcial a continuar, ``wb`` se não; ``name`` rotula o erro."""
     mode = "ab" if tx.downloaded else "wb"
     if mode == "ab" and (
         not tx.temp_path.exists() or tx.temp_path.stat().st_size != tx.downloaded
     ):
         # Partial file vanished or changed underneath us.
         changed = IncompleteDownloadError(
-            f"Cannot resume {tx.temp_path.name}: the partial file vanished or "
+            f"Cannot resume {name}: the partial file vanished or "
             "changed size; discarding it"
         )
         changed.source = "changed"
         raise changed
-    if mode == "wb":
-        tx.partial_etag = response.headers.get("ETag")
-        tx.partial_lm = response.headers.get("Last-Modified")
-        # The size the file is known to have: its
-        # Content-Length or, failing that, the one its
-        # own sized ETag states.
-        tx.partial_total = (
-            tx.expected_len
-            if tx.expected_len > 0
-            else (
-                tx.implied[0]
-                if tx.implied is not None and tx.implied[1] == "etag"
-                else None
-            )
-        )
-        tx.partial_validator = _if_range_validator(response.headers)
     return mode
+
+
+def _remember_validators(tx: _Transfer, response: httpx2.Response) -> None:
+    """Guarda os validadores e o tamanho da resposta que começa o arquivo."""
+    tx.partial_etag = response.headers.get("ETag")
+    tx.partial_lm = response.headers.get("Last-Modified")
+    # The size the file is known to have: its
+    # Content-Length or, failing that, the one its
+    # own sized ETag states.
+    tx.partial_total = (
+        tx.expected_len
+        if tx.expected_len > 0
+        else (
+            tx.implied[0]
+            if tx.implied is not None and tx.implied[1] == "etag"
+            else None
+        )
+    )
+    tx.partial_validator = _if_range_validator(response.headers)
 
 
 def _write_body(
@@ -517,6 +579,11 @@ def _check_received_size(client: HttpClient, p: DownloadParams, tx: _Transfer) -
             f"Incomplete download for {p.target.name}: "
             f"received {tx.downloaded} bytes, expected {tx.total}"
         )
+    _check_implied_size(client, p, tx)
+
+
+def _check_implied_size(client: _Client, p: DownloadParams, tx: _Transfer) -> None:
+    """Confere os bytes recebidos com o tamanho que a resposta só sugeriu."""
     implied = tx.implied
     if implied is None:
         return
@@ -544,14 +611,26 @@ def _skip_if_fresh(client: HttpClient, p: DownloadParams) -> Path | None:
     ``force`` o HEAD é feito mesmo assim, mas o veredito é ignorado. Quando pula,
     enriquece o sidecar com o que o HEAD ensinou.
     """
-    target = p.target
     try:
         head = client.head_or_get(p.url, params=p.params, headers=p.headers)
     except (FetchError, RetryError) as exc:
-        client.logger.debug(
-            f"Could not check freshness for {target.name} ({exc}); will (re)download"
-        )
+        _log_head_failure(client, p, exc)
         return None
+    return _fresh_target(client, p, head)
+
+
+def _log_head_failure(client: _Client, p: DownloadParams, exc: Exception) -> None:
+    """O HEAD falhou: registra e segue para o download."""
+    client.logger.debug(
+        f"Could not check freshness for {p.target.name} ({exc}); will (re)download"
+    )
+
+
+def _fresh_target(
+    client: _Client, p: DownloadParams, head: httpx2.Response
+) -> Path | None:
+    """O alvo, se o HEAD mostra que está atualizado (e não há ``force``)."""
+    target = p.target
     if p.force:
         return None
     up_to_date, ephemeral = _head_fresh(
