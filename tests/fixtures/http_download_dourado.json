@@ -1888,39 +1888,6 @@
   "progresso": [],
   "retorno": "Path:dados.csv"
  },
- "estranho_gzip_com_content_length_comprimido_levanta_incompleto": {
-  "arvore": {},
-  "excecao": {
-   "atributos": {},
-   "causa": null,
-   "mensagem": "Incomplete download for dados.csv: received 1744 bytes, expected 885",
-   "tipo": "quantilica.core.exceptions.StorageError"
-  },
-  "log": [
-   "INFO Starting download-with-manifest target=dados.csv url=https://srv.test/dados/dados.csv",
-   "DEBUG HTTP Request elapsed=<T> method=HEAD status=200 url=https://srv.test/dados/dados.csv",
-   "ERROR Failed download-with-manifest elapsed=<T> target=dados.csv url=https://srv.test/dados/dados.csv"
-  ],
-  "pausas": [],
-  "pedidos": [
-   {
-    "cabecalhos": {
-     "user-agent": "quantilica-core"
-    },
-    "metodo": "HEAD",
-    "url": "https://srv.test/dados/dados.csv"
-   },
-   {
-    "cabecalhos": {
-     "user-agent": "quantilica-core"
-    },
-    "metodo": "GET",
-    "url": "https://srv.test/dados/dados.csv"
-   }
-  ],
-  "progresso": [],
-  "retorno": null
- },
  "estranho_oserror_no_meio_do_corpo_vira_storage_error_sem_repetir": {
   "arvore": {},
   "excecao": {
@@ -3599,6 +3566,74 @@
     "cabecalhos": {
      "if-range": "\"abc123\"",
      "range": "bytes=896-",
+     "user-agent": "quantilica-core"
+    },
+    "metodo": "GET",
+    "url": "https://srv.test/dados/dados.csv"
+   }
+  ],
+  "progresso": [],
+  "retorno": "Path:dados.csv"
+ },
+ "gzip_com_content_length_comprimido_baixa_o_corpo_decodificado": {
+  "arvore": {
+   "dados.csv": {
+    "mtime": "<agora>",
+    "sha256": "7ea3b407fc65502379a4737aa32be34024fea3095e782b161cb971fe97d88a7d",
+    "size": 1744
+   },
+   "dados.csv.manifest.json": {
+    "json": {
+     "content_sha256": null,
+     "dataset_id": "conjunto",
+     "execution": null,
+     "fetched_at": "<ISO-UTC>",
+     "fingerprint": null,
+     "lineage": null,
+     "manifest_version": 2,
+     "metadata": {},
+     "normalizer": null,
+     "path": "<ROOT>/dados.csv",
+     "producer": "caracterizacao",
+     "producer_version": null,
+     "quality": null,
+     "resource_id": null,
+     "sha256": "7ea3b407fc65502379a4737aa32be34024fea3095e782b161cb971fe97d88a7d",
+     "size_bytes": 1744,
+     "source_id": "fonte",
+     "source_meta": {
+      "content_length": null,
+      "content_type": null,
+      "etag": null,
+      "expected_cadence": null,
+      "last_modified": null,
+      "modified_source": null,
+      "published_at": null,
+      "requested_url": "https://srv.test/dados/dados.csv",
+      "server_date": null
+     },
+     "url": "https://srv.test/dados/dados.csv"
+    },
+    "mtime": "<agora>"
+   }
+  },
+  "excecao": null,
+  "log": [
+   "INFO Starting download-with-manifest target=dados.csv url=https://srv.test/dados/dados.csv",
+   "DEBUG HTTP Request elapsed=<T> method=HEAD status=200 url=https://srv.test/dados/dados.csv",
+   "INFO Finished download-with-manifest elapsed=<T> target=dados.csv url=https://srv.test/dados/dados.csv"
+  ],
+  "pausas": [],
+  "pedidos": [
+   {
+    "cabecalhos": {
+     "user-agent": "quantilica-core"
+    },
+    "metodo": "HEAD",
+    "url": "https://srv.test/dados/dados.csv"
+   },
+   {
+    "cabecalhos": {
      "user-agent": "quantilica-core"
     },
     "metodo": "GET",

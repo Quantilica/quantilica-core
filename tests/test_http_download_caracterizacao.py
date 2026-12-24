@@ -1476,7 +1476,7 @@ def verifica_payload_valido_depois_de_duas_falhas_do_corpo() -> Spec:
 
 
 @cenario
-def estranho_gzip_com_content_length_comprimido_levanta_incompleto() -> Spec:
+def gzip_com_content_length_comprimido_baixa_o_corpo_decodificado() -> Spec:
     gz = gzip.compress(CORPO)
 
     def comp(req: httpx2.Request, ctx: Ctx) -> httpx2.Response:

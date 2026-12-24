@@ -8,6 +8,7 @@ as afirmações diretas, nas versões síncrona e assíncrona.
 from __future__ import annotations
 
 import asyncio
+import gzip
 import hashlib
 import json
 import time
@@ -17,7 +18,7 @@ from pathlib import Path
 import httpx2
 import pytest
 
-from quantilica.core.http import AsyncHttpClient, HttpClient
+from quantilica.core.http import AsyncHttpClient, HttpClient, IncompleteDownloadError
 from quantilica.core.retry import RetryError
 
 URL = "https://srv.test/dados/dados.csv"
@@ -209,3 +210,113 @@ def test_head_4xx_definitivo_continua_seguindo_para_o_get(
     alvo = _baixa(srv, tmp_path, usa_async=usa_async)
     assert alvo.read_bytes() == CORPO
     assert srv.n_heads <= 2  # 403 ainda tenta o GET de sondagem do head_or_get
+
+
+# ---- 2. Content-Encoding: o Content-Length não é comparável -----------------
+
+
+def _gz(corpo: bytes = CORPO, **headers: str):
+    comprimido = gzip.compress(corpo)
+
+    def handler(req: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            200,
+            headers={
+                "Content-Encoding": "gzip",
+                "Content-Length": str(len(comprimido)),
+                **headers,
+            },
+            content=comprimido,
+        )
+
+    return handler
+
+
+@ASYNC
+def test_gzip_com_content_length_comprimido_baixa_o_corpo_decodificado(
+    tmp_path: Path, pausas, usa_async: bool
+) -> None:
+    srv = _Servidor([_gz()])
+    alvo = _baixa(srv, tmp_path, usa_async=usa_async)
+    assert alvo.read_bytes() == CORPO
+    meta = _sidecar(alvo)
+    assert meta["size_bytes"] == len(CORPO) == alvo.stat().st_size
+    assert meta["sha256"] == hashlib.sha256(CORPO).hexdigest()
+    assert srv.n_gets == 1
+
+
+def test_gzip_com_content_length_nao_grava_o_tamanho_comprimido_no_sidecar(
+    tmp_path: Path, pausas
+) -> None:
+    alvo = _baixa(_Servidor([_gz()]), tmp_path, usa_async=False)
+    assert _sidecar(alvo).get("source_meta", {}).get("content_length") is None
+
+
+@ASYNC
+def test_gzip_com_content_length_ainda_confere_o_expected_size(
+    tmp_path: Path, pausas, usa_async: bool
+) -> None:
+    srv = _Servidor([_gz()])
+    with pytest.raises(IncompleteDownloadError) as info:
+        _baixa(
+            srv,
+            tmp_path,
+            usa_async=usa_async,
+            kwargs={"expected_size": len(CORPO) + 10},
+        )
+    assert info.value.source == "catalog"
+    assert not (tmp_path / "dados.csv").exists()
+
+
+@ASYNC
+def test_gzip_com_content_length_e_expected_size_certo_passa(
+    tmp_path: Path, pausas, usa_async: bool
+) -> None:
+    alvo = _baixa(
+        _Servidor([_gz()]),
+        tmp_path,
+        usa_async=usa_async,
+        kwargs={"expected_size": len(CORPO)},
+    )
+    assert alvo.read_bytes() == CORPO
+
+
+def test_corpo_vazio_gzip_continua_recusado(tmp_path: Path, pausas) -> None:
+    srv = _Servidor([_gz(b"")])
+    with pytest.raises(Exception, match="empty|Empty|vazi"):
+        _baixa(srv, tmp_path, usa_async=False)
+
+
+@ASYNC
+def test_gzip_interrompido_nao_retoma_com_range_recomeca_do_zero(
+    tmp_path: Path, pausas, usa_async: bool
+) -> None:
+    comprimido = gzip.compress(CORPO)
+    cabecalhos = {
+        "Content-Encoding": "gzip",
+        "Content-Length": str(len(comprimido)),
+        "ETag": ETAG,
+        "Last-Modified": LM,
+    }
+
+    def corta(req: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            200,
+            headers=cabecalhos,
+            stream=_Corpo(
+                comprimido[: len(comprimido) // 2], lambda: httpx2.ReadError("rst")
+            ),
+        )
+
+    def inteiro(req: httpx2.Request) -> httpx2.Response:
+        assert "Range" not in req.headers, "Range sobre corpo codificado"
+        return httpx2.Response(200, headers=cabecalhos, content=comprimido)
+
+    srv = _Servidor([corta, inteiro])
+    alvo = _baixa(srv, tmp_path, usa_async=usa_async)
+    assert alvo.read_bytes() == CORPO
+    assert [r.headers.get("Range") for r in srv.pedidos if r.method == "GET"] == [
+        None,
+        None,
+    ]
+    assert _sidecar(alvo)["size_bytes"] == len(CORPO)

@@ -12,6 +12,8 @@ import contextlib
 import datetime as dt
 import enum
 import hashlib
+import json
+import logging
 import os
 import time
 from collections.abc import Callable, Mapping
@@ -33,10 +35,10 @@ from .http import (
     ProgressCallback,
     _enrich_sidecar_from_head,
     _enrich_sidecar_from_outcome,
-    _find_existing_by_sha256,
     _head_fresh,
     _if_range_validator,
     _implied_total,
+    _is_content_encoded,
     _is_incomplete,
     _mark_verified,
     _mark_verified_sibling_for_url,
@@ -94,7 +96,10 @@ class _Transfer:
     ``partial_*`` são os validadores da resposta que começou o arquivo parcial:
     toda retomada os leva como ``If-Range`` (e um 206 cujos validadores diferem é
     descartado); sem nenhum, a transferência recomeça, para nunca colar duas
-    versões. Os campos do último grupo valem só dentro de uma tentativa.
+    versões. ``encoded`` diz que o corpo da última resposta veio com
+    ``Content-Encoding``: os bytes gravados são os decodificados, que não casam
+    com os deslocamentos de um ``Range``, então nunca se retoma. Os campos do
+    último grupo valem só dentro de uma tentativa.
     """
 
     temp_path: Path
@@ -109,6 +114,7 @@ class _Transfer:
     resumes: int = 0
     total: int = 0
     size_verified: bool = False
+    encoded: bool = False
     partial_etag: str | None = None
     partial_lm: str | None = None
     partial_validator: str | None = None
@@ -237,8 +243,16 @@ def _after_failure(client: HttpClient, p: DownloadParams, tx: _Transfer) -> _Nex
     O orçamento é por progresso: falha depois de avançar o parcial (com o
     servidor honrando ``Range``) não gasta ``attempts``, só ``max_resumes``, e
     espera apenas ``retry_base_delay``. Sem progresso, ou com o servidor
-    ignorando ``Range``, gasta ``attempts`` e espera de forma exponencial.
+    ignorando ``Range`` (ou com o corpo codificado, que não se retoma), gasta
+    ``attempts`` e espera de forma exponencial.
     """
+    if tx.downloaded and tx.encoded and not tx.restarted:
+        # A ``Range`` counts wire bytes, the partial file holds decoded ones.
+        client.logger.debug(
+            f"Encoded body of {p.target.name} cannot resume; restarting"
+        )
+        tx.discard_partial()
+        tx.restarted = True
     if tx.downloaded and tx.partial_validator is None and not tx.restarted:
         # Nothing proves the next bytes belong to the same file:
         # start over rather than gluing two versions.
@@ -334,7 +348,12 @@ def _plan_size(p: DownloadParams, tx: _Transfer, response: httpx2.Response) -> N
     ``tx.size_verified`` diz se algum tamanho foi afirmado, o que dispensa a guarda
     de quebra de linha final.
     """
-    tx.expected_len = int(response.headers.get("Content-Length", 0) or 0)
+    # With ``Content-Encoding`` the ``Content-Length`` is the wire size, not the
+    # size of what is written: it is not a size to compare (nor to resume from).
+    tx.encoded = _is_content_encoded(response.headers)
+    tx.expected_len = (
+        0 if tx.encoded else int(response.headers.get("Content-Length", 0) or 0)
+    )
     tx.total = tx.downloaded + tx.expected_len
     tx.implied = _implied_total(response.headers, p.expected_size)
     tx.size_verified = tx.expected_len > 0 or tx.implied is not None
@@ -559,6 +578,74 @@ def _keep_identical_version(
         client.logger,
     )
     return existing
+
+
+def _find_existing_by_sha256(
+    target: Path,
+    sha256: str,
+    logger: logging.Logger,
+) -> Path | None:
+    """Find an existing file in the same directory with matching SHA-256.
+
+    Used for CAS-by-SHA256 deduplication ("remote_only + CAS sha256" policy):
+    when a source regenerates files daily with identical content, we avoid
+    creating a new @YYYYMMDD version by matching against existing manifests.
+    Legacy files without the ``@YYYYMMDD`` stamp (same logical key and
+    extension) are also matched; their SHA-256 comes from the manifest or,
+    when there is none, is computed from the file itself.
+
+    Args:
+        target: The target path that would be created (includes @timestamp).
+        sha256: The SHA-256 of the newly downloaded content.
+        logger: Logger for debug output.
+
+    Returns:
+        Path to existing file with matching SHA-256, or None if not found.
+    """
+    from .files import sha256_file
+    from .lake import file_key
+
+    # A chave lógica ignora a extensão e o carimbo ``@AAAAMMDD``; o arquivo
+    # legado (sem ``@``) tem a mesma chave do nome com carimbo.
+    if "@" not in target.stem:
+        return None
+    base_key = file_key(target)
+    ext = target.suffix.lower()
+    directory = target.parent
+
+    if not directory.exists():
+        return None
+
+    for existing in directory.iterdir():
+        if not existing.is_file():
+            continue
+        if existing.name == target.name:
+            continue
+        if existing.name.endswith(".manifest.json"):
+            continue
+        if existing.suffix.lower() != ext:
+            continue
+        if file_key(existing) != base_key:
+            continue
+
+        existing_sha: str | None = None
+        manifest_path = existing.with_name(f"{existing.name}.manifest.json")
+        try:
+            if manifest_path.exists():
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                existing_sha = manifest.get("sha256")
+            elif "@" not in existing.stem:
+                # Arquivo legado sem carimbo e sem manifesto: calcula o hash.
+                existing_sha = sha256_file(existing)
+        except (OSError, ValueError):
+            continue
+        if existing_sha == sha256:
+            logger.debug(
+                f"CAS-by-SHA256 match found: {existing.name} has same content "
+                f"as {target.name}, skipping new version creation"
+            )
+            return existing
+    return None
 
 
 def _publish(p: DownloadParams, outcome: Mapping[str, Any]) -> None:

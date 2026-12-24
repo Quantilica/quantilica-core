@@ -277,6 +277,12 @@ class IncompleteDownloadError(StorageError):
 _CONTENT_RANGE_TOTAL_RE = re.compile(r"^\s*bytes\s+(?:\d+-\d+|\*)/(\d+)\s*$", re.I)
 
 
+def _is_content_encoded(headers: Mapping[str, str]) -> bool:
+    """Whether the body is content-encoded (``gzip``, ``br``...): not ``identity``."""
+    encoding = (headers.get("Content-Encoding") or "").strip().lower()
+    return bool(encoding) and encoding != "identity"
+
+
 def _implied_total(
     headers: Mapping[str, str], expected_size: int | None = None
 ) -> tuple[int, str] | None:
@@ -290,12 +296,13 @@ def _implied_total(
     compared with the bytes written.
     Returns ``None`` when ``Content-Length`` is present, or when nothing
     usable is advertised; a content-encoded body (decoded size differs from
-    the wire size) implies nothing by itself.
+    the wire size) implies nothing by itself, and its ``Content-Length`` (the
+    wire size) is no size to compare, so it does not hide ``expected_size``.
     """
-    if headers.get("Content-Length"):
+    encoded = _is_content_encoded(headers)
+    if headers.get("Content-Length") and not encoded:
         return None
-    encoding = (headers.get("Content-Encoding") or "").strip().lower()
-    if not encoding or encoding == "identity":
+    if not encoded:
         match = _CONTENT_RANGE_TOTAL_RE.match(headers.get("Content-Range") or "")
         if match:
             return int(match.group(1)), "content-range"
@@ -1594,74 +1601,6 @@ class HttpClient:
                     yield response
 
 
-def _find_existing_by_sha256(
-    target: Path,
-    sha256: str,
-    logger: logging.Logger,
-) -> Path | None:
-    """Find an existing file in the same directory with matching SHA-256.
-
-    Used for CAS-by-SHA256 deduplication ("remote_only + CAS sha256" policy):
-    when a source regenerates files daily with identical content, we avoid
-    creating a new @YYYYMMDD version by matching against existing manifests.
-    Legacy files without the ``@YYYYMMDD`` stamp (same logical key and
-    extension) are also matched; their SHA-256 comes from the manifest or,
-    when there is none, is computed from the file itself.
-
-    Args:
-        target: The target path that would be created (includes @timestamp).
-        sha256: The SHA-256 of the newly downloaded content.
-        logger: Logger for debug output.
-
-    Returns:
-        Path to existing file with matching SHA-256, or None if not found.
-    """
-    from .files import sha256_file
-    from .lake import file_key
-
-    # A chave lógica ignora a extensão e o carimbo ``@AAAAMMDD``; o arquivo
-    # legado (sem ``@``) tem a mesma chave do nome com carimbo.
-    if "@" not in target.stem:
-        return None
-    base_key = file_key(target)
-    ext = target.suffix.lower()
-    directory = target.parent
-
-    if not directory.exists():
-        return None
-
-    for existing in directory.iterdir():
-        if not existing.is_file():
-            continue
-        if existing.name == target.name:
-            continue
-        if existing.name.endswith(".manifest.json"):
-            continue
-        if existing.suffix.lower() != ext:
-            continue
-        if file_key(existing) != base_key:
-            continue
-
-        existing_sha: str | None = None
-        manifest_path = existing.with_name(f"{existing.name}.manifest.json")
-        try:
-            if manifest_path.exists():
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-                existing_sha = manifest.get("sha256")
-            elif "@" not in existing.stem:
-                # Arquivo legado sem carimbo e sem manifesto: calcula o hash.
-                existing_sha = sha256_file(existing)
-        except (OSError, ValueError):
-            continue
-        if existing_sha == sha256:
-            logger.debug(
-                f"CAS-by-SHA256 match found: {existing.name} has same content "
-                f"as {target.name}, skipping new version creation"
-            )
-            return existing
-    return None
-
-
 @dataclass(frozen=True)
 class ZipMember:
     """Metadata of an individual member inside a remote or local ZIP file."""
@@ -2329,6 +2268,7 @@ class AsyncHttpClient:
             resumes = 0
             total = 0
             size_verified = False
+            encoded = False
             # ETag / Last-Modified of the response that began the partial file.
             # Every resume carries them as ``If-Range`` (and a 206 whose own
             # validators differ is discarded); without any, the transfer starts
@@ -2375,8 +2315,12 @@ class AsyncHttpClient:
                                     )
                                     changed.source = "changed"
                                     raise changed
-                            expected_len = int(
-                                response.headers.get("Content-Length", 0) or 0
+                            # Content-Length of an encoded body is the wire size.
+                            encoded = _is_content_encoded(response.headers)
+                            expected_len = (
+                                0
+                                if encoded
+                                else int(response.headers.get("Content-Length", 0) or 0)
                             )
                             total = downloaded + expected_len
                             implied = _implied_total(response.headers, expected_size)
@@ -2488,9 +2432,14 @@ class AsyncHttpClient:
                     else:
                         succeeded = True
                         break
-                    if downloaded and partial_validator is None and not restarted:
-                        # Nothing proves the next bytes belong to the same file:
-                        # start over rather than gluing two versions.
+                    if (
+                        downloaded
+                        and (partial_validator is None or encoded)
+                        and not restarted
+                    ):
+                        # Nothing proves the next bytes belong to the same file
+                        # (or a Range cannot address decoded bytes): start over
+                        # rather than gluing two versions.
                         self.logger.debug(
                             f"No validator to resume {target.name}; restarting"
                         )
@@ -3125,8 +3074,7 @@ def _etag_size_for_freshness(headers: Mapping[str, str]) -> int | None:
     ``Content-Range`` is deliberately not read: a freshness probe is not a
     ranged request, and a ``Content-Range`` on it must not hide the ``ETag``.
     """
-    encoding = (headers.get("Content-Encoding") or "").strip().lower()
-    if encoding and encoding != "identity":
+    if _is_content_encoded(headers):
         return None
     return etag_implied_size(headers.get("ETag"))
 

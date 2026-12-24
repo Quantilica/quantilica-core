@@ -15,6 +15,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 ### Corrigido
 
 - **`download_with_manifest` não aborta mais quando só o HEAD de frescor falha.** Um HEAD que continuava dando 5xx, erro de conexão ou tempo esgotado depois de todas as tentativas levantava `RetryError` e o arquivo nem chegava a ser pedido, embora o HEAD seja só consultivo. Agora esse HEAD vale como "sem informação": o download segue para o GET (também na versão assíncrona), e, se o GET falhar, vale o erro do GET. O HEAD com erro definitivo (404, 403, 410) continua seguindo para o GET, como antes.
+- **Download com `Content-Encoding` (gzip, br, deflate) deixa de falhar com `Incomplete download`.** Quando o servidor mandava o corpo comprimido com o `Content-Length` do corpo comprimido, a conferência de tamanho comparava os bytes descomprimidos gravados com o tamanho comprimido e sempre recusava o arquivo. Agora, com `Content-Encoding` diferente de `identity`, o `Content-Length` não é comparado com o que foi gravado (nem registrado em `source_meta.content_length`); `expected_size`, `expected_format` e `expect_header` continuam conferindo, e `size_bytes` e `sha256` do sidecar são os do arquivo em disco. Um corpo codificado interrompido não é mais retomado com `Range` (os deslocamentos são do corpo comprimido): recomeça do zero, gastando uma tentativa. Vale também para `AsyncHttpClient`.
 
 ## [0.38.1] - 2026-12-23
 
