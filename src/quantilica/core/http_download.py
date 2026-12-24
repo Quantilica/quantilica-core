@@ -50,7 +50,7 @@ from .http import (
     _write_manifest,
 )
 from .logging import log_step
-from .retry import RetryError, exponential_delay
+from .retry import RetryError, _check_retry_after, exponential_delay
 from .storage import ExpectedFormat, validate_payload_signature
 
 __all__ = ["DownloadParams", "aread_chunks", "read_chunks", "run_download"]
@@ -264,8 +264,23 @@ def _after_failure(client: HttpClient, p: DownloadParams, tx: _Transfer) -> _Nex
     tx.failures += 1
     if tx.failures >= client.attempts:
         return _Next.STOP
-    time.sleep(exponential_delay(tx.failures, base_delay=client.retry_base_delay))
+    time.sleep(_failure_delay(client, tx))
     return _Next.AGAIN
+
+
+def _failure_delay(client: HttpClient, tx: _Transfer) -> float:
+    """Pausa antes da próxima tentativa: o ``Retry-After`` do servidor ou a exponencial.
+
+    Como nas demais requisições do cliente (:func:`~quantilica.core.retry.retry_call`):
+    um ``Retry-After`` positivo é esperado, e acima de ``retry_after_max`` levanta
+    :class:`~quantilica.core.retry.RetryError` sem esperar.
+    """
+    error = tx.last_error
+    retry_after = getattr(error, "retry_after", None)
+    if error is not None and retry_after is not None and retry_after > 0:
+        _check_retry_after(retry_after, client.retry_after_max, tx.failures, error)
+        return float(retry_after)
+    return exponential_delay(tx.failures, base_delay=client.retry_base_delay)
 
 
 def _resume_after_progress(

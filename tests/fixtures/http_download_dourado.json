@@ -2737,8 +2737,7 @@
    "INFO Finished download-with-manifest elapsed=<T> target=dados.csv url=https://srv.test/dados/dados.csv"
   ],
   "pausas": [
-   1.0,
-   2.0
+   3.0
   ],
   "pedidos": [
    {
@@ -2767,56 +2766,21 @@
   "retorno": "Path:dados.csv"
  },
  "get_503_com_retry_after_acima_do_teto": {
-  "arvore": {
-   "dados.csv": {
-    "mtime": 1792567680,
-    "sha256": "7ea3b407fc65502379a4737aa32be34024fea3095e782b161cb971fe97d88a7d",
-    "size": 1744
+  "arvore": {},
+  "excecao": {
+   "atributos": {
+    "attempts": 1
    },
-   "dados.csv.manifest.json": {
-    "json": {
-     "content_sha256": null,
-     "dataset_id": "conjunto",
-     "execution": null,
-     "fetched_at": "<ISO-UTC>",
-     "fingerprint": null,
-     "lineage": null,
-     "manifest_version": 2,
-     "metadata": {},
-     "normalizer": null,
-     "path": "<ROOT>/dados.csv",
-     "producer": "caracterizacao",
-     "producer_version": null,
-     "quality": null,
-     "resource_id": null,
-     "sha256": "7ea3b407fc65502379a4737aa32be34024fea3095e782b161cb971fe97d88a7d",
-     "size_bytes": 1744,
-     "source_id": "fonte",
-     "source_meta": {
-      "content_length": 1744,
-      "content_type": "text/csv",
-      "etag": "\"abc123\"",
-      "expected_cadence": null,
-      "last_modified": "2026-10-21T07:28:00Z",
-      "modified_source": "header",
-      "published_at": null,
-      "requested_url": "https://srv.test/dados/dados.csv",
-      "server_date": "2026-10-21T09:00:00Z"
-     },
-     "url": "https://srv.test/dados/dados.csv"
-    },
-    "mtime": "<agora>"
-   }
+   "causa": "quantilica.core.http.RetryableHttpStatusError: HTTP 503 while fetching https://srv.test/dados/dados.csv",
+   "mensagem": "Server asked to wait 86400s (Retry-After), more than the 900s limit; not waiting",
+   "tipo": "quantilica.core.retry.RetryError"
   },
-  "excecao": null,
   "log": [
    "INFO Starting download-with-manifest target=dados.csv url=https://srv.test/dados/dados.csv",
    "DEBUG HTTP Request elapsed=<T> method=HEAD status=200 url=https://srv.test/dados/dados.csv",
-   "INFO Finished download-with-manifest elapsed=<T> target=dados.csv url=https://srv.test/dados/dados.csv"
+   "ERROR Failed download-with-manifest elapsed=<T> target=dados.csv url=https://srv.test/dados/dados.csv"
   ],
-  "pausas": [
-   1.0
-  ],
+  "pausas": [],
   "pedidos": [
    {
     "cabecalhos": {
@@ -2831,19 +2795,12 @@
     },
     "metodo": "GET",
     "url": "https://srv.test/dados/dados.csv"
-   },
-   {
-    "cabecalhos": {
-     "user-agent": "quantilica-core"
-    },
-    "metodo": "GET",
-    "url": "https://srv.test/dados/dados.csv"
    }
   ],
   "progresso": [],
-  "retorno": "Path:dados.csv"
+  "retorno": null
  },
- "get_503_com_retry_after_e_ignorado_pelo_loop_do_download": {
+ "get_503_com_retry_after_espera_o_que_o_servidor_pediu": {
   "arvore": {
    "dados.csv": {
     "mtime": 1792567680,
@@ -2892,7 +2849,7 @@
    "INFO Finished download-with-manifest elapsed=<T> target=dados.csv url=https://srv.test/dados/dados.csv"
   ],
   "pausas": [
-   1.0
+   600.0
   ],
   "pedidos": [
    {
@@ -3311,7 +3268,7 @@
    "INFO Finished download-with-manifest elapsed=<T> target=dados.csv url=https://srv.test/dados/dados.csv"
   ],
   "pausas": [
-   1.0
+   2.0
   ],
   "pedidos": [
    {

@@ -440,3 +440,68 @@ def test_parcial_que_some_sem_tentativas_sobrando_esgota(
     assert isinstance(info.value, (RetryError, IncompleteDownloadError))
     assert list(tmp_path.glob(".dados.csv.*.tmp")) == []
     assert not (tmp_path / "dados.csv").exists()
+
+
+# ---- 5. Retry-After do GET do download --------------------------------------
+
+
+def test_get_503_com_retry_after_espera_o_que_o_servidor_pediu(
+    tmp_path: Path, pausas
+) -> None:
+    srv = _Servidor([_resp(503, **{"Retry-After": "7"}), _get()])
+    alvo = _baixa(srv, tmp_path, usa_async=False)
+    assert alvo.read_bytes() == CORPO
+    assert pausas == [7.0]
+
+
+def test_get_429_com_retry_after_espera_o_que_o_servidor_pediu(
+    tmp_path: Path, pausas
+) -> None:
+    srv = _Servidor([_resp(429, **{"Retry-After": "12"}), _get()])
+    _baixa(srv, tmp_path, usa_async=False)
+    assert pausas == [12.0]
+
+
+def test_get_com_retry_after_acima_do_teto_falha_sem_dormir(
+    tmp_path: Path, pausas
+) -> None:
+    srv = _Servidor([_resp(503, **{"Retry-After": "86400"}), _get()])
+    with pytest.raises(RetryError, match="Retry-After") as info:
+        _baixa(srv, tmp_path, usa_async=False)
+    assert "86400s" in str(info.value)
+    assert pausas == []
+    assert srv.n_gets == 1
+
+
+def test_get_com_retry_after_acima_do_teto_mas_teto_desligado_espera(
+    tmp_path: Path, pausas
+) -> None:
+    srv = _Servidor([_resp(503, **{"Retry-After": "86400"}), _get()])
+    _baixa(srv, tmp_path, usa_async=False, retry_after_max=None)
+    assert pausas == [86_400.0]
+
+
+def test_get_com_retry_after_no_limite_do_teto_espera(tmp_path: Path, pausas) -> None:
+    srv = _Servidor([_resp(503, **{"Retry-After": "900"}), _get()])
+    _baixa(srv, tmp_path, usa_async=False)
+    assert pausas == [900.0]
+
+
+def test_get_com_retry_after_na_ultima_tentativa_nao_e_conferido(
+    tmp_path: Path, pausas
+) -> None:
+    """Como no cliente: o pedido que esgota as tentativas não dorme nem confere."""
+    srv = _Servidor([_resp(503, **{"Retry-After": "86400"})])
+    with pytest.raises(RetryError, match="failed after 1 attempt"):
+        _baixa(srv, tmp_path, usa_async=False, attempts=1)
+    assert pausas == []
+
+
+def test_get_sem_retry_after_ou_com_valor_invalido_usa_a_pausa_exponencial(
+    tmp_path: Path, pausas
+) -> None:
+    srv = _Servidor(
+        [_resp(503), _resp(503, **{"Retry-After": "logo"}), _get()],
+    )
+    _baixa(srv, tmp_path, usa_async=False)
+    assert pausas == [1.0, 2.0]

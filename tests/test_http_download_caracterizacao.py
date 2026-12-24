@@ -1158,7 +1158,7 @@ def get_503_depois_ok() -> Spec:
 
 
 @cenario
-def get_503_com_retry_after_e_ignorado_pelo_loop_do_download() -> Spec:
+def get_503_com_retry_after_espera_o_que_o_servidor_pediu() -> Spec:
     return Spec(servidor(resposta(503, **{"Retry-After": "600"}), entrega()))
 
 
