@@ -40,7 +40,6 @@ from .files import (
 )
 from .logging import bind_context, get_logger
 from .manifests import (
-    MANIFEST_SIDECAR_SUFFIX,
     DownloadManifest,
     ModifiedSource,
     SourceMetadata,
@@ -59,6 +58,11 @@ from .retry import (
     DEFAULT_RETRY_AFTER_MAX,
     async_retry_call,
     retry_call,
+)
+from .sidecar import (
+    _newest_sibling_describing,
+    _read_sidecar,
+    _sidecar_describes,
 )
 from .storage import ExpectedFormat
 
@@ -2465,75 +2469,6 @@ def _mark_verified(target: Path, logger: logging.Logger) -> None:
         mark_sidecar_verified(target)
     except Exception as exc:
         logger.warning(f"Could not record the verification of {target.name}: {exc}")
-
-
-_UNDATED = dt.datetime.min.replace(tzinfo=dt.UTC)
-"""Ranks a sidecar without a usable ``fetched_at`` below every dated one."""
-
-
-def _read_sidecar(sidecar: Path) -> dict[str, Any]:
-    """A sidecar's payload (empty when missing, unreadable or not an object)."""
-    try:
-        payload = json.loads(sidecar.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return payload if isinstance(payload, dict) else {}
-
-
-def _sidecar_describes(payload: Mapping[str, Any], sha256: str, url: str) -> bool:
-    """Whether a sidecar payload records the content ``sha256`` for ``url``.
-
-    ``url`` is matched against the sidecar's ``url`` (the final one of that
-    capture) and its ``source_meta.requested_url``: the identity a planner uses
-    to look a confirmation up.
-    """
-    if payload.get("sha256") != sha256:
-        return False
-    source_meta = payload.get("source_meta")
-    requested = (
-        source_meta.get("requested_url") if isinstance(source_meta, dict) else None
-    )
-    return url in (payload.get("url"), requested)
-
-
-def _newest_sibling_describing(kept: Path, sha256: str, url: str) -> Path | None:
-    """The newest sibling of ``kept`` whose sidecar records ``sha256`` for ``url``.
-
-    A sibling shares the directory, the logical key (``file_key``) and the
-    extension with ``kept``: the other versions of the same file, whether or not
-    their data is still there. Newest is by ``fetched_at`` (a sidecar without a
-    usable date ranks last), then by name.
-    """
-    from .lake import file_key
-
-    base_key, ext = file_key(kept), kept.suffix.lower()
-    suffix = MANIFEST_SIDECAR_SUFFIX
-    newest: tuple[dt.datetime, str] | None = None
-    with os.scandir(kept.parent) as entries:
-        for entry in entries:
-            name = entry.name
-            # The logical key is a prefix of the name: cut on it, and on the
-            # extension, before computing the key or reading any JSON (a folder
-            # may hold thousands of files and this runs for every identical
-            # download).
-            if not (name.startswith(base_key) and name.endswith(suffix)):
-                continue
-            data_name = name[: -len(suffix)]
-            if Path(data_name).suffix.lower() != ext:
-                continue
-            if file_key(data_name) != base_key:
-                continue
-            payload = _read_sidecar(kept.parent / name)
-            if not _sidecar_describes(payload, sha256, url):
-                continue
-            fetched = payload.get("fetched_at")
-            moment = (
-                parse_remote_datetime(fetched) if isinstance(fetched, str) else None
-            )
-            rank = (moment or _UNDATED, data_name)
-            if newest is None or rank > newest:
-                newest = rank
-    return kept.parent / newest[1] if newest is not None else None
 
 
 def _mark_verified_sibling_for_url(

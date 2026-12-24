@@ -663,3 +663,23 @@ def test_mark_sidecar_url_confirmed_sem_sidecar_ou_corrompido_nao_falha(tmp_path
     (tmp_path / "x@20261101.csv.manifest.json").write_text("{", encoding="utf-8")
     assert mark_sidecar_url_confirmed(target, NOVA) is False
     assert read_sidecar_confirmed_urls(target) == {}
+
+
+def test_as_marcas_do_sidecar_seguem_importaveis_de_manifests() -> None:
+    """``manifests`` reexporta o que mora em ``sidecar`` (a API pública não mudou)."""
+    from quantilica.core import manifests, sidecar
+
+    for nome in (
+        "CONFIRMED_URLS_KEY",
+        "MANIFEST_SIDECAR_SUFFIX",
+        "MAX_CONFIRMED_URLS",
+        "VERIFIED_AT_KEY",
+        "confirmed_urls_of",
+        "manifest_sidecar_path",
+        "mark_sidecar_url_confirmed",
+        "mark_sidecar_verified",
+        "parse_remote_datetime",
+        "read_sidecar_confirmed_urls",
+        "read_sidecar_verified_at",
+    ):
+        assert getattr(manifests, nome) is getattr(sidecar, nome), nome

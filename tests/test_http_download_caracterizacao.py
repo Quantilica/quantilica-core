@@ -1600,6 +1600,7 @@ def disco_falha_ao_promover_o_temporario_vaza_oserror() -> Spec:
 def _falha_no_sidecar(exc: Callable[[], BaseException]):
     def aplica(mp: pytest.MonkeyPatch, ctx: Ctx) -> None:
         import quantilica.core.manifests as man
+        import quantilica.core.sidecar as sidecar
 
         original = man.write_text_atomic
 
@@ -1608,7 +1609,10 @@ def _falha_no_sidecar(exc: Callable[[], BaseException]):
                 raise exc()
             return original(path, *a, **kw)
 
+        # O sidecar é gravado por `manifests` e, nas marcas (`verified_at`,
+        # `confirmed_urls`), por `sidecar`: os dois usam o mesmo gravador.
         mp.setattr(man, "write_text_atomic", falha)
+        mp.setattr(sidecar, "write_text_atomic", falha)
 
     return aplica
 
