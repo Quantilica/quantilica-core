@@ -5,6 +5,12 @@ Todas as mudanças notáveis deste projeto serão documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [Não lançado]
+
+### Alterado
+
+- **`quantilica.core.docs` dividido em módulos menores, sem mudança de comportamento.** A leitura do cabeçalho das páginas (`parse_dataset_page`) e a verificação da pasta `docs/` (`check_fetcher_docs`) passam a ser feitas em etapas nos módulos internos `docs_cabecalho` e `docs_checagem`. A API pública de `quantilica.core.docs`, o texto e a ordem das mensagens e as exceções continuam os mesmos; nada muda para quem usa.
+
 ## [0.38.1] - 2026-12-23
 
 ### Corrigido
