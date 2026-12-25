@@ -21,15 +21,25 @@ DEFAULT_RETRY_AFTER_MAX = 900.0
 class RetryError(QuantilicaError):
     """Raised when a retry policy exhausts all attempts."""
 
-    def __init__(self, message: str, *, attempts: int) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        attempts: int,
+        errors: tuple[BaseException, ...] = (),
+    ) -> None:
         """Initialize the RetryError.
 
         Args:
             message: The error message.
             attempts: The number of attempts made before failing.
+            errors: The exception of each failed attempt, in order (empty when
+                the error does not come from an exhausted attempt loop). The
+                last one is also the ``__cause__``.
         """
         super().__init__(message)
         self.attempts = attempts
+        self.errors = errors
 
 
 def exponential_delay(
@@ -113,11 +123,13 @@ def retry_call[T](
         raise ValueError("attempts must be >= 1")
 
     last_error: BaseException | None = None
+    errors: list[BaseException] = []
     for attempt in range(1, attempts + 1):
         try:
             return func()
         except retry_exceptions as exc:
             last_error = exc
+            errors.append(exc)
             if attempt == attempts:
                 break
             retry_after = getattr(exc, "retry_after", None)
@@ -134,7 +146,7 @@ def retry_call[T](
             sleep(delay)
 
     message = f"Operation failed after {attempts} attempt(s)"
-    raise RetryError(message, attempts=attempts) from last_error
+    raise RetryError(message, attempts=attempts, errors=tuple(errors)) from last_error
 
 
 async def async_retry_call[T](
@@ -173,11 +185,13 @@ async def async_retry_call[T](
         raise ValueError("attempts must be >= 1")
 
     last_error: BaseException | None = None
+    errors: list[BaseException] = []
     for attempt in range(1, attempts + 1):
         try:
             return await func()
         except retry_exceptions as exc:
             last_error = exc
+            errors.append(exc)
             if attempt == attempts:
                 break
             retry_after = getattr(exc, "retry_after", None)
@@ -194,7 +208,7 @@ async def async_retry_call[T](
             await sleep(delay)
 
     message = f"Async operation failed after {attempts} attempt(s)"
-    raise RetryError(message, attempts=attempts) from last_error
+    raise RetryError(message, attempts=attempts, errors=tuple(errors)) from last_error
 
 
 def with_retry(

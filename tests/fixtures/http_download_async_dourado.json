@@ -5755,53 +5755,19 @@
   "retorno": "Path:dados.csv",
   "sem_equivalente": []
  },
- "novo_head_erro_de_conexao_esgota_e_segue_para_o_get": {
-  "arvore": {
-   "dados.csv": {
-    "mtime": 1792567680,
-    "sha256": "7ea3b407fc65502379a4737aa32be34024fea3095e782b161cb971fe97d88a7d",
-    "size": 1744
+ "novo_head_erro_de_conexao_esgota_e_aborta_sem_get": {
+  "arvore": {},
+  "excecao": {
+   "atributos": {
+    "attempts": 3
    },
-   "dados.csv.manifest.json": {
-    "json": {
-     "content_sha256": null,
-     "dataset_id": "conjunto",
-     "execution": null,
-     "fetched_at": "<ISO-UTC>",
-     "fingerprint": null,
-     "lineage": null,
-     "manifest_version": 2,
-     "metadata": {},
-     "normalizer": null,
-     "path": "<ROOT>/dados.csv",
-     "producer": "caracterizacao",
-     "producer_version": null,
-     "quality": null,
-     "resource_id": null,
-     "sha256": "7ea3b407fc65502379a4737aa32be34024fea3095e782b161cb971fe97d88a7d",
-     "size_bytes": 1744,
-     "source_id": "fonte",
-     "source_meta": {
-      "content_length": 1744,
-      "content_type": "text/csv",
-      "etag": "\"abc123\"",
-      "expected_cadence": null,
-      "last_modified": "2026-10-21T07:28:00Z",
-      "modified_source": "header",
-      "published_at": null,
-      "requested_url": "https://srv.test/dados/dados.csv",
-      "server_date": "2026-10-21T09:00:00Z"
-     },
-     "url": "https://srv.test/dados/dados.csv"
-    },
-    "mtime": "<agora>"
-   }
+   "causa": "quantilica.core.retry.RetryError: Async operation failed after 3 attempt(s)",
+   "mensagem": "The source did not accept a connection on the freshness check (HEAD) for dados.csv after 3 attempt(s); download not attempted",
+   "tipo": "quantilica.core.retry.RetryError"
   },
-  "excecao": null,
   "log": [
    "INFO Starting download-with-manifest-async target=dados.csv url=https://srv.test/dados/dados.csv",
-   "DEBUG Could not check freshness for dados.csv (Async operation failed after 3 attempt(s)); will (re)download",
-   "INFO Finished download-with-manifest-async elapsed=<T> target=dados.csv url=https://srv.test/dados/dados.csv"
+   "ERROR Failed download-with-manifest-async elapsed=<T> target=dados.csv url=https://srv.test/dados/dados.csv"
   ],
   "pausas": [
    1.0,
@@ -5828,17 +5794,10 @@
     },
     "metodo": "HEAD",
     "url": "https://srv.test/dados/dados.csv"
-   },
-   {
-    "cabecalhos": {
-     "user-agent": "quantilica-core"
-    },
-    "metodo": "GET",
-    "url": "https://srv.test/dados/dados.csv"
    }
   ],
   "progresso": [],
-  "retorno": "Path:dados.csv",
+  "retorno": null,
   "sem_equivalente": []
  },
  "novo_modified_source_sem_data": {

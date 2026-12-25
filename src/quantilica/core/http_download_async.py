@@ -36,9 +36,9 @@ from .http_download import (
     _check_resume,
     _count_resume,
     _fresh_target,
-    _log_head_failure,
     _measure_response,
     _Next,
+    _on_head_failure,
     _on_status_error,
     _publish,
     _raise_exhausted,
@@ -91,7 +91,7 @@ async def _skip_if_fresh(client: AsyncHttpClient, p: DownloadParams) -> Path | N
     try:
         head = await client.head_or_get(p.url, params=p.params, headers=p.headers)
     except (FetchError, RetryError) as exc:
-        _log_head_failure(client, p, exc)
+        _on_head_failure(client, p, exc)
         return None
     return _fresh_target(client, p, head)
 

@@ -396,7 +396,8 @@ def novo_head_503_com_retry_after_depois_ok() -> Spec:
 
 
 @cenario
-def novo_head_erro_de_conexao_esgota_e_segue_para_o_get() -> Spec:
+def novo_head_erro_de_conexao_esgota_e_aborta_sem_get() -> Spec:
+    """O HEAD não conectou em nenhuma tentativa: a fonte está fora, sem GET."""
     return Spec(servidor(entrega(), head=levanta(lambda: httpx2.ConnectError("boom"))))
 
 

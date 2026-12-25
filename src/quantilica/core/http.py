@@ -1611,7 +1611,13 @@ class HttpClient:
         the headers captured from the GET stream itself (``ETag`` /
         ``Last-Modified``), so a failed freshness HEAD (e.g. HTTP 404/5xx
         before the GET) never aborts the download and never leaks a
-        partially-bound ``head`` variable into the manifest.
+        partially-bound ``head`` variable into the manifest. The one
+        exception is a source that is down: when *every* attempt of that
+        HEAD failed to connect (``httpx2.ConnectError`` or
+        ``httpx2.ConnectTimeout``), or the host's circuit breaker is open,
+        the GET is not even tried (see ``Raises``). A ``ReadTimeout``, a
+        protocol error after connecting, 5xx and 4xx still leave the GET to
+        decide.
 
         Interrupted streams are resumed with ``Range`` requests across
         attempts (when the server honors them); servers that ignore
@@ -1703,6 +1709,13 @@ class HttpClient:
                 like any other, resuming with ``Range`` when possible).
             IncompleteDownloadError: If the body ended short of the size the
                 server or ``expected_size`` implied.
+            RetryError: The attempts ran out; also raised, with no GET sent and
+                nothing written (an existing file and manifest stay intact),
+                when no attempt of the freshness HEAD could connect to the
+                source (its message says so; ``errors`` holds each attempt's
+                exception).
+            CircuitOpenError: The circuit breaker of the host is open (at the
+                freshness HEAD or at the GET); no request is sent.
         """
         from .http_download import DownloadParams, run_download
 
@@ -2486,6 +2499,8 @@ class AsyncHttpClient:
 
         See :meth:`HttpClient.download_with_manifest` for parameter semantics
         and the progress-aware retry budget (``attempts`` / ``max_resumes``).
+        As there, a freshness HEAD whose every attempt failed to connect ends
+        the download with :class:`RetryError` before any GET.
 
         Args:
             url: The URL to download.

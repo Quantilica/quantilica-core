@@ -51,6 +51,7 @@ from .http import (
     _write_manifest,
 )
 from .logging import log_step
+from .ratelimit import CircuitOpenError
 from .retry import RetryError, _check_retry_after, exponential_delay
 from .storage import ExpectedFormat, validate_payload_signature
 
@@ -616,20 +617,66 @@ def _skip_if_fresh(client: HttpClient, p: DownloadParams) -> Path | None:
     """O alvo, se o arquivo (ou só o sidecar) já está atualizado; senão ``None``.
 
     Um HEAD que falha (erro definitivo, ou erro transitório depois de esgotadas as
-    tentativas) não impede o download: é "sem informação" e devolve ``None``. Com
-    ``force`` o HEAD é feito mesmo assim, mas o veredito é ignorado. Quando pula,
-    enriquece o sidecar com o que o HEAD ensinou.
+    tentativas) não impede o download: é "sem informação" e devolve ``None``. A
+    exceção é a fonte que não aceitou conexão (ver :func:`_on_head_failure`): aí o
+    download termina sem pedir o GET. Com ``force`` o HEAD é feito mesmo assim, mas
+    o veredito é ignorado. Quando pula, enriquece o sidecar com o que o HEAD
+    ensinou.
     """
     try:
         head = client.head_or_get(p.url, params=p.params, headers=p.headers)
     except (FetchError, RetryError) as exc:
-        _log_head_failure(client, p, exc)
+        _on_head_failure(client, p, exc)
         return None
     return _fresh_target(client, p, head)
 
 
-def _log_head_failure(client: _Client, p: DownloadParams, exc: Exception) -> None:
-    """O HEAD falhou: registra e segue para o download."""
+_CONNECT_ERRORS = (httpx2.ConnectError, httpx2.ConnectTimeout)
+"""Os erros de "não conectou" do cliente: ``ConnectError`` (recusa, rede fora,
+falha de resolução de nome ou do aperto de mão TLS) e ``ConnectTimeout``."""
+
+
+def _never_connected(exc: BaseException) -> bool:
+    """O HEAD esgotou as tentativas e NENHUMA delas conseguiu conectar.
+
+    ``RetryError.errors`` guarda a exceção de cada tentativa; todas têm de ser
+    ``ConnectError`` ou ``ConnectTimeout``. ``ReadTimeout``, ``RemoteProtocolError``
+    (a conexão existiu), 5xx e 4xx não contam, e basta uma tentativa dessas para o
+    HEAD valer como "sem informação". Um ``RetryError`` sem a lista (o que desistiu
+    por um ``Retry-After`` longo demais) também não conta.
+    """
+    return (
+        isinstance(exc, RetryError)
+        and bool(exc.errors)
+        and all(isinstance(e, _CONNECT_ERRORS) for e in exc.errors)
+    )
+
+
+def _on_head_failure(client: _Client, p: DownloadParams, exc: Exception) -> None:
+    """O HEAD de frescor falhou: segue para o GET ou encerra o download.
+
+    Encerra, sem GET e sem tocar em disco, quando a fonte está fora do ar:
+
+    - nenhuma das tentativas do HEAD conseguiu conectar (:func:`_never_connected`):
+      levanta :class:`~quantilica.core.retry.RetryError`, o tipo que o chamador veria
+      se o GET falhasse por conexão, com a causa original encadeada;
+    - o disjuntor do host está aberto (``CircuitOpenError``): o próprio GET seria
+      recusado, então o erro sobe igual.
+
+    Qualquer outro erro (5xx, 4xx, ``ReadTimeout``, resposta inválida, prazo do
+    host) é "sem informação": registra e deixa o download seguir.
+    """
+    if isinstance(exc, CircuitOpenError):
+        raise exc
+    if _never_connected(exc):
+        assert isinstance(exc, RetryError)
+        raise RetryError(
+            f"The source did not accept a connection on the freshness check "
+            f"(HEAD) for {p.target.name} after {exc.attempts} attempt(s); "
+            "download not attempted",
+            attempts=exc.attempts,
+            errors=exc.errors,
+        ) from exc
     client.logger.debug(
         f"Could not check freshness for {p.target.name} ({exc}); will (re)download"
     )

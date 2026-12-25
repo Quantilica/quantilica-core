@@ -20,7 +20,14 @@ import httpx2
 import pytest
 
 from quantilica.core.exceptions import StorageError
-from quantilica.core.http import AsyncHttpClient, HttpClient, IncompleteDownloadError
+from quantilica.core.http import (
+    AsyncHttpClient,
+    HostPolicy,
+    HttpClient,
+    HttpStatusError,
+    IncompleteDownloadError,
+)
+from quantilica.core.ratelimit import CircuitOpenError
 from quantilica.core.retry import RetryError
 
 URL = "https://srv.test/dados/dados.csv"
@@ -176,11 +183,11 @@ ASYNC = pytest.mark.parametrize("usa_async", [False, True], ids=["sync", "async"
     "head",
     [
         _resp(503),
-        _levanta(lambda: httpx2.ConnectError("sem rota")),
         _levanta(lambda: httpx2.ReadTimeout("lento")),
+        _levanta(lambda: httpx2.RemoteProtocolError("fechou sem resposta")),
         _resp(503, **{"Retry-After": "86400"}),
     ],
-    ids=["503", "conexao", "tempo", "503-retry-after-acima-do-teto"],
+    ids=["503", "tempo-de-leitura", "protocolo", "503-retry-after-acima-do-teto"],
 )
 def test_head_transitorio_esgotado_segue_para_o_get(
     tmp_path: Path, pausas, usa_async: bool, head
@@ -190,6 +197,126 @@ def test_head_transitorio_esgotado_segue_para_o_get(
     assert alvo.read_bytes() == CORPO
     assert srv.n_gets == 1
     assert _sidecar(alvo)["sha256"] == hashlib.sha256(CORPO).hexdigest()
+
+
+# ---- 1b. HEAD que não conecta em nenhuma tentativa: fonte fora, sem GET -----
+
+
+def _arquivos(raiz: Path) -> dict[str, tuple[bytes, int]]:
+    return {
+        p.name: (p.read_bytes(), p.stat().st_mtime_ns)
+        for p in sorted(raiz.iterdir())
+        if p.is_file()
+    }
+
+
+@ASYNC
+@pytest.mark.parametrize(
+    "erro",
+    [
+        lambda: httpx2.ConnectError("sem rota"),
+        lambda: httpx2.ConnectTimeout("sem resposta ao SYN"),
+    ],
+    ids=["connect-error", "connect-timeout"],
+)
+def test_head_que_nunca_conecta_nao_tenta_o_get(
+    tmp_path: Path, pausas, usa_async: bool, erro
+) -> None:
+    srv = _Servidor([_get()], head=_levanta(erro))
+    with pytest.raises(RetryError, match="did not accept a connection") as info:
+        _baixa(srv, tmp_path, usa_async=usa_async)
+    assert srv.n_gets == 0
+    assert srv.n_heads == 3
+    assert info.value.attempts == 3
+    assert len(info.value.errors) == 3
+    assert isinstance(info.value.__cause__, RetryError)
+    assert isinstance(
+        info.value.__cause__.__cause__, httpx2.ConnectError | httpx2.ConnectTimeout
+    )
+    assert list(tmp_path.iterdir()) == []  # nem temporário, nem sidecar
+
+
+@ASYNC
+def test_head_que_nunca_conecta_com_force_tambem_nao_tenta_o_get(
+    tmp_path: Path, pausas, usa_async: bool
+) -> None:
+    srv = _Servidor([_get()], head=_levanta(lambda: httpx2.ConnectError("x")))
+    with pytest.raises(RetryError, match="did not accept a connection"):
+        _baixa(srv, tmp_path, usa_async=usa_async, kwargs={"force": True})
+    assert srv.n_gets == 0
+
+
+@ASYNC
+def test_head_que_nao_conecta_so_na_ultima_tentativa_ainda_segue_para_o_get(
+    tmp_path: Path, pausas, usa_async: bool
+) -> None:
+    """Uma tentativa que conectou (e levou 503) prova que a fonte existe."""
+    respostas = iter(
+        [
+            lambda: httpx2.Response(503),
+            lambda: (_ for _ in ()).throw(httpx2.ConnectError("caiu")),
+            lambda: (_ for _ in ()).throw(httpx2.ConnectError("caiu")),
+        ]
+    )
+
+    def head(req: httpx2.Request) -> httpx2.Response:
+        return next(respostas)()
+
+    srv = _Servidor([_get()], head=head)
+    alvo = _baixa(srv, tmp_path, usa_async=usa_async)
+    assert alvo.read_bytes() == CORPO
+    assert srv.n_gets == 1
+
+
+@ASYNC
+def test_head_que_nao_conecta_com_arquivo_local_valido_falha_sem_tocar_nele(
+    tmp_path: Path, pausas, usa_async: bool
+) -> None:
+    ok = _Servidor([_get()])
+    alvo = _baixa(ok, tmp_path, usa_async=usa_async)
+    antes = _arquivos(tmp_path)
+    assert set(antes) == {"dados.csv", "dados.csv.manifest.json"}
+
+    fora = _Servidor(
+        [_get(b"outro;corpo\n")], head=_levanta(lambda: httpx2.ConnectError("x"))
+    )
+    with pytest.raises(RetryError, match="did not accept a connection"):
+        _baixa(fora, tmp_path, usa_async=usa_async)
+    assert fora.n_gets == 0
+    assert _arquivos(tmp_path) == antes
+    assert alvo.read_bytes() == CORPO
+
+
+@ASYNC
+def test_head_que_nao_conecta_preserva_o_parcial_que_ja_existe(
+    tmp_path: Path, pausas, usa_async: bool
+) -> None:
+    parcial = tmp_path / "dados.csv.part"
+    parcial.write_bytes(CORPO[:100])
+    antes = _arquivos(tmp_path)
+    srv = _Servidor([_get()], head=_levanta(lambda: httpx2.ConnectError("x")))
+    with pytest.raises(RetryError, match="did not accept a connection"):
+        _baixa(srv, tmp_path, usa_async=usa_async)
+    assert _arquivos(tmp_path) == antes
+
+
+def test_head_com_disjuntor_aberto_nao_tenta_o_get(tmp_path: Path) -> None:
+    """Com o disjuntor aberto o próprio GET seria recusado: o erro sobe igual."""
+    host = "srv.test"
+    srv = _Servidor([_resp(405)], head=_resp(405))
+    client = HttpClient(
+        transport=httpx2.MockTransport(srv),
+        host_policies={host: HostPolicy(min_interval=0.0, breaker_threshold=1)},
+        attempts=3,
+        jitter=0.0,
+    )
+    with pytest.raises(HttpStatusError):
+        client.get(URL)  # um 405 abre o disjuntor (breaker_threshold=1)
+    pedidos = len(srv.pedidos)
+    with pytest.raises(CircuitOpenError):
+        client.download_with_manifest(URL, tmp_path / "dados.csv", **_kw())
+    assert len(srv.pedidos) == pedidos  # nenhum HEAD nem GET saiu
+    assert list(tmp_path.iterdir()) == []
 
 
 @ASYNC
