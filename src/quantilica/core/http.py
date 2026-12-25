@@ -8,6 +8,7 @@ import datetime as dt
 import email.utils
 import json
 import logging
+import math
 import os
 import re
 import ssl
@@ -25,8 +26,8 @@ from urllib.parse import urlsplit
 import httpx2
 
 from .dates import isoformat_utc
+from .exceptions import DeadlineExceededError as DeadlineExceededError
 from .exceptions import (
-    DeadlineExceededError,  # noqa: F401 - segue exposto em quantilica.core.http
     FetchError,
     StorageError,
     TooManyRedirects,
@@ -120,20 +121,37 @@ class HttpStatusError(FetchError):
         self.status_code = status_code
 
 
+_RETRY_AFTER_CEILING = 30 * 24 * 3600.0
+"""Longest ``Retry-After`` (seconds) taken at face value: 30 days.
+
+Above it the header is nonsense (``1e308``, a date in year 9999), not a wait,
+and is treated as absent."""
+
+
 def _parse_retry_after(raw: str | None) -> float | None:
+    """Seconds asked by a ``Retry-After`` header (delta or HTTP date).
+
+    Returns ``None`` when there is no usable value: a missing or unparseable
+    header, a non-finite number (``inf``, ``nan``) or one above
+    :data:`_RETRY_AFTER_CEILING` (a ``1e308`` would otherwise overflow
+    ``sleep`` or block a host for ever when ``retry_after_max`` is ``None``).
+    A negative value or a date in the past is ``0.0``.
+    """
     if not raw:
         return None
     raw = raw.strip()
     try:
-        return max(0.0, float(raw))
+        seconds = float(raw)
     except ValueError:
-        pass
-    try:
-        parsed_dt = email.utils.parsedate_to_datetime(raw)
-        now = dt.datetime.now(dt.UTC)
-        return max(0.0, (parsed_dt - now).total_seconds())
-    except Exception:
+        try:
+            parsed_dt = email.utils.parsedate_to_datetime(raw)
+            now = dt.datetime.now(dt.UTC)
+            seconds = (parsed_dt - now).total_seconds()
+        except Exception:
+            return None
+    if not math.isfinite(seconds) or seconds > _RETRY_AFTER_CEILING:
         return None
+    return max(0.0, seconds)
 
 
 _HTML_SUFFIXES = frozenset({".html", ".htm", ".xhtml", ".php", ".asp", ".aspx", ".jsp"})
@@ -196,32 +214,72 @@ class HostPolicy:
     on a non-``HEAD`` request, or, with ``detect_maintenance_html``, an HTML
     maintenance/WAF page in a fully-read response) and rejects requests with
     :class:`~quantilica.core.ratelimit.CircuitOpenError` for
-    ``breaker_cooldown`` seconds. A ``HEAD`` answered with one of those
-    statuses (or ``403``) is neutral: servers often refuse ``HEAD`` while
-    serving ``GET``. ``detect_maintenance_html=False`` keeps only the
-    status-based signal. ``stream()`` never inspects the body.
+    ``breaker_cooldown`` seconds. A ``429`` that is in ``breaker_statuses``
+    also counts (besides pausing the host when ``backoff_base`` is set).
+    A ``HEAD`` answered with one of those statuses (or ``403``) is neutral:
+    servers often refuse ``HEAD`` while serving ``GET``.
+    ``detect_maintenance_html=False`` keeps only the status-based signal.
+    ``stream()`` never reads the body: it cannot confirm a maintenance page,
+    but a ``2xx`` ``text/html`` where the URL does not look like a page counts
+    as neither success nor failure.
+
+    What each answer does to the breaker (a *logical call*, retries included,
+    counts at most one failure):
+
+    - ``2xx``/``3xx``: success; clears the count and, from the half-open
+      probe, closes the circuit.
+    - a status in ``breaker_statuses`` (default ``405``) or an HTML
+      maintenance page: failure. **A ``5xx`` outside** ``breaker_statuses``
+      **without such a page does not open the circuit** (it is retried like
+      always); list ``502``/``503`` in ``breaker_statuses`` to count them.
+    - any other ``4xx`` (``404``, ``400``, ``403`` without a block page...):
+      neutral. The host answered, so it is not rate-limiting, but this says
+      nothing about "down": the count is neither raised nor cleared, and a
+      half-open probe that got it frees its slot (the circuit stays half-open
+      and the next request probes again; it is never stuck).
+    - the probe that ends in a network error, ``429`` or other ``5xx``: failure,
+      the circuit re-opens. A probe that hits the ``deadline`` is neutral.
+
+    Only the probe closes or re-opens an open circuit; the late answer of a
+    request that was already in flight when it opened changes nothing (it
+    cannot stretch the cooldown either). A request that waited for the
+    ``429`` pause or the bucket is checked against the breaker again before
+    it is sent.
+
+    The state belongs to the host that *answered* when that host has a policy
+    of its own (a portal that redirects to a CDN: the CDN's ``405`` counts for
+    the CDN); otherwise to the host that was asked. Declare the policy on the
+    host you actually request, and on the host you are redirected to if its
+    traffic must be guarded too. Keys of ``host_policies`` are host names
+    (lower-cased by the client's constructor; a key set afterwards in
+    ``client.host_policies`` must already be lower case); the port and the
+    scheme are not part of the key: ``http://h:8080`` and ``https://h`` share
+    one policy and one state.
 
     ``max_redirects`` is the most redirects one request to the host follows
     (default 20, ``httpx2``'s own limit, which a host without a policy also
     gets); one more raises
     :class:`~quantilica.core.exceptions.TooManyRedirects` from ``request()``
     (``stream()`` lets ``httpx2.TooManyRedirects`` through). The synchronous
-    :class:`HttpClient` applies it; :class:`AsyncHttpClient` does not read host
-    policies.
+    :class:`HttpClient` applies it. :class:`AsyncHttpClient` has no host
+    policies at all: it raises ``ValueError`` when given ``host_policies`` (or
+    a ``min_interval`` above zero) instead of ignoring them.
 
-    ``deadline`` is the total time, in seconds, of one request or download. A
-    download that exceeds it raises
+    ``deadline`` is the total time, in seconds, of one request or download,
+    counted from the start of the call and across all its attempts and
+    waits. One that exceeds it raises
     :class:`~quantilica.core.exceptions.DeadlineExceededError` (not retried:
-    the deadline covers all the attempts).
+    the deadline covers all the attempts; a response that arrives after it is
+    discarded). A half-open probe cut by the deadline is neutral, not a
+    failure of the host.
 
     ``max_concurrency`` caps the simultaneous requests to the host, for
     ``request()`` and ``stream()`` alike (a stream holds its slot until the
     ``with`` block ends). It applies to any host that has a policy, so the
     default of ``4`` also limits a policy that only sets ``min_interval``:
     at most 4 simultaneous downloads per host (``0`` disables the cap). The
-    cap exists only in the synchronous :class:`HttpClient`;
-    :class:`AsyncHttpClient` has none. A ``stream()`` body must not call
-    another host with a policy (two threads holding one slot each and
+    cap exists only in the synchronous :class:`HttpClient`. A ``stream()`` body
+    must not call another host with a policy (two threads holding one slot each and
     waiting for the other's deadlock with ``max_concurrency=1``). Clients
     that must obey one shared policy (the per-thread clients of a parallel
     download) adopt each other's state with :meth:`HttpClient.share_host_state`.
@@ -500,6 +558,24 @@ __all__ = [
 ]
 
 
+class _LogicalCall:
+    """What one call of ``request()`` shares across its retry attempts."""
+
+    __slots__ = ("failed", "started")
+
+    def __init__(self, started: float) -> None:
+        self.started = started
+        """Clock reading at the start of the call (the ``deadline`` origin)."""
+        self.failed = False
+        """The call already fed the circuit breaker with a failure."""
+
+
+def _html_where_data_expected(response: httpx2.Response, url: str) -> bool:
+    """A ``text/html`` answer for a URL that does not look like a page."""
+    content_type = response.headers.get("Content-Type") or ""
+    return "html" in content_type.lower() and not _expects_html(url)
+
+
 class HttpClient:
     """Small synchronous HTTP client wrapper around ``httpx2``."""
 
@@ -552,7 +628,9 @@ class HttpClient:
         self.cookies = cookies or httpx2.Cookies()
         self.limits = limits or DEFAULT_LIMITS
         self.emulate_browser = emulate_browser
-        self.host_policies = dict(host_policies or {})
+        self.host_policies = {
+            host.lower(): policy for host, policy in (host_policies or {}).items()
+        }
         self.jitter = float(jitter)
         self.http2 = http2
         self._rate_limiter = _RateLimiter(max(0.0, float(min_interval)))
@@ -679,6 +757,20 @@ class HttpClient:
                 held.pop(host, None)
                 entry[1].release()
 
+    def _enforce_deadline(self, url: str, call: _LogicalCall) -> None:
+        """Raise :class:`DeadlineExceededError` once the host's deadline passed.
+
+        The time counts from the start of the logical call, retries, waits
+        and rate-limit sleeps included. The error is not retryable.
+        """
+        policy = self._policy_for(url)
+        if policy is None or policy.deadline is None:
+            return
+        if (self._clock() - call.started) > policy.deadline:
+            raise DeadlineExceededError(
+                f"Request deadline of {policy.deadline}s exceeded for {url}"
+            )
+
     def _acquire_rate_limits(self, url: str) -> int | None:
         """Pace the request; return the half-open probe ticket, if it is one."""
         self._rate_limiter.acquire()
@@ -695,6 +787,52 @@ class HttpClient:
         if guard is not None:
             guard.settle(ticket)
 
+    def _release_probe(self, url: str, ticket: int | None) -> None:
+        """A half-open probe with no verdict on the host (e.g. cut by the deadline)."""
+        if ticket is None:
+            return
+        guard = self._guard_for(url)
+        if guard is not None:
+            guard.register_neutral(ticket)
+
+    @staticmethod
+    def _feed_down(
+        guard: HostGuard, ticket: int | None, call: _LogicalCall | None
+    ) -> None:
+        """Feed the breaker with a failure, once per logical call.
+
+        The retry attempts of one call (``attempts=5``, say) are one failure of
+        the host, not five. The probe always reports: its verdict is what
+        re-opens the circuit.
+        """
+        if call is not None and ticket is None:
+            if call.failed:
+                return
+            call.failed = True
+        guard.register_down(ticket)
+
+    def _responder(
+        self, url: str, response: httpx2.Response, ticket: int | None
+    ) -> tuple[HostGuard | None, HostPolicy | None, str, int | None]:
+        """Pick the guard, policy and URL that own ``response``.
+
+        The host that answered when it differs from the one asked (a redirect)
+        and has a policy of its own; else the host of ``url``. In the first
+        case the probe ``ticket`` of ``url`` learns nothing and is freed, and
+        the answer carries no ticket.
+        """
+        guard = self._guard_for(url)
+        policy = self._policy_for(url)
+        answered = str(response.url)
+        if self._extract_host(answered) != self._extract_host(url):
+            other_guard = self._guard_for(answered)
+            other_policy = self._policy_for(answered)
+            if other_guard is not None and other_policy is not None:
+                if guard is not None:
+                    guard.register_neutral(ticket)
+                return other_guard, other_policy, answered, None
+        return guard, policy, url, ticket
+
     def _note_response(
         self,
         method: str,
@@ -703,8 +841,14 @@ class HttpClient:
         *,
         inspect_body: bool = False,
         ticket: int | None = None,
+        call: _LogicalCall | None = None,
     ) -> float | None:
         """Feed the host guard with a response; return the ``429`` backoff.
+
+        The response is booked to the host that sent it when that host has a
+        policy of its own (a redirect to a CDN with its own policy), else to
+        the host of ``url``. In the first case the probe ticket of ``url``
+        learns nothing and is freed.
 
         Args:
             method: HTTP method of the request.
@@ -713,6 +857,8 @@ class HttpClient:
             inspect_body: The body is already loaded, so the HTML maintenance
                 detection may read its first bytes (never true for streams).
             ticket: The half-open probe ticket of this request, if any.
+            call: The logical call (its retries) the response belongs to, to
+                count at most one failure for it.
 
         Returns:
             float | None: Seconds to wait before retrying when the response
@@ -723,41 +869,59 @@ class HttpClient:
             MaintenancePageError: A 2xx HTML maintenance page from a host with
                 the circuit breaker enabled.
         """
-        guard = self._guard_for(url)
-        policy = self._policy_for(url)
+        guard, policy, target, ticket = self._responder(url, response, ticket)
         if guard is None or policy is None:
             return None
         status = response.status_code
+        breaker_on = policy.breaker_threshold > 0
         if status == 429:
             raw = response.headers.get("Retry-After")
-            return guard.register_429(_parse_retry_after(raw))
-        if policy.breaker_threshold > 0:
-            is_head = method.upper() == "HEAD"
-            if is_head and (status in policy.breaker_statuses or status in (403, 405)):
-                # HEAD is often refused where GET works: says nothing.
-                guard.register_neutral(ticket)
-                return None
-            down = status in policy.breaker_statuses
-            maintenance = False
-            if (
-                not down
-                and inspect_body
-                and policy.detect_maintenance_html
-                and (status >= 500 or status == 403 or status < 300)
-            ):
-                maintenance = looks_like_maintenance_html(
-                    response.headers.get("Content-Type"),
-                    response.content[:8192],
-                    status=status,
-                    expect_html=_expects_html(url),
-                )
-            if down or maintenance:
-                guard.register_down()
-                if maintenance and status < 300:
-                    raise MaintenancePageError(str(response.url), status)
-                return None
-        if status < 500:
-            guard.register_ok()
+            backoff = guard.register_429(_parse_retry_after(raw))
+            if breaker_on and 429 in policy.breaker_statuses:
+                self._feed_down(guard, ticket, call)
+            return backoff
+        if not breaker_on:
+            if status < 500:
+                guard.register_ok()
+            return None
+        is_head = method.upper() == "HEAD"
+        if is_head and (status in policy.breaker_statuses or status in (403, 405)):
+            # HEAD is often refused where GET works: says nothing.
+            guard.register_neutral(ticket)
+            return None
+        down = status in policy.breaker_statuses
+        maintenance = False
+        if (
+            not down
+            and inspect_body
+            and policy.detect_maintenance_html
+            and (status >= 500 or status == 403 or status < 300)
+        ):
+            maintenance = looks_like_maintenance_html(
+                response.headers.get("Content-Type"),
+                response.content[:8192],
+                status=status,
+                expect_html=_expects_html(target),
+            )
+        if down or maintenance:
+            self._feed_down(guard, ticket, call)
+            if maintenance and status < 300:
+                raise MaintenancePageError(str(response.url), status)
+            return None
+        if (
+            not inspect_body
+            and policy.detect_maintenance_html
+            and status < 300
+            and _html_where_data_expected(response, target)
+        ):
+            # A stream's body is not read, so a maintenance page cannot be
+            # confirmed; HTML where data was asked is no sign of health.
+            guard.register_neutral(ticket)
+            return None
+        if status < 400:
+            guard.register_ok(ticket)
+        elif status < 500:
+            guard.register_reply(ticket)
         return None
 
     @property
@@ -876,12 +1040,14 @@ class HttpClient:
             RetryableHttpStatusError: If a retryable status is received and
                 attempts are exhausted.
             HttpStatusError: If a non-retryable error status is received.
+            DeadlineExceededError: The host policy's ``deadline`` passed
+                since the call began (retries and waits included); never
+                retried.
         """
+        call = _LogicalCall(self._clock())
 
         def attempt(ticket: int | None) -> httpx2.Response:
-            policy = self._policy_for(url)
             start = time.perf_counter()
-            start_mono = time.monotonic()
             client, is_persistent = self._get_client(url)
 
             def _send(c: httpx2.Client) -> httpx2.Response:
@@ -909,11 +1075,7 @@ class HttpClient:
                     response = _send(c)
                     self.cookies.update(response.cookies)
 
-            if policy is not None and policy.deadline is not None:
-                if (time.monotonic() - start_mono) > policy.deadline:
-                    raise TimeoutError(
-                        f"Request deadline of {policy.deadline}s exceeded for {url}"
-                    )
+            self._enforce_deadline(url, call)
 
             elapsed = time.perf_counter() - start
             self.logger.debug(
@@ -926,7 +1088,7 @@ class HttpClient:
                 )
             )
             backoff = self._note_response(
-                method, url, response, inspect_body=True, ticket=ticket
+                method, url, response, inspect_body=True, ticket=ticket, call=call
             )
             if response.status_code in RETRY_STATUS_CODES:
                 retry_after = (
@@ -945,9 +1107,14 @@ class HttpClient:
 
         def do_request() -> httpx2.Response:
             with self._host_slot(url):
+                self._enforce_deadline(url, call)
                 ticket = self._acquire_rate_limits(url)
                 try:
                     return attempt(ticket)
+                except DeadlineExceededError:
+                    # A slow answer says nothing about the host being down.
+                    self._release_probe(url, ticket)
+                    raise
                 finally:
                     # A half-open probe that ended in 5xx, 429 or a network
                     # error never reported: count it as a failure, free the
@@ -1033,6 +1200,8 @@ class HttpClient:
         if headers:
             request_headers.update(headers)
 
+        call = _LogicalCall(self._clock())
+
         def _stream_fallback() -> httpx2.Response:
             # Through the host guard: the GET that follows a refused HEAD is
             # what tells whether the host is really down.
@@ -1050,7 +1219,9 @@ class HttpClient:
                     ) as client:
                         with client.stream("GET", url, params=params) as response:
                             self.cookies.update(response.cookies)
-                            self._note_response("GET", url, response, ticket=ticket)
+                            self._note_response(
+                                "GET", url, response, ticket=ticket, call=call
+                            )
                             try:
                                 response.raise_for_status()
                             except httpx2.HTTPStatusError as exc:
@@ -1067,6 +1238,7 @@ class HttpClient:
             base_delay=self.retry_base_delay,
             retry_exceptions=DEFAULT_RETRY_EXCEPTIONS,
             max_retry_after=self.retry_after_max,
+            sleep=lambda seconds: self._sleep(seconds),
         )
 
     def head_metadata(
@@ -1720,7 +1892,17 @@ def remote_zip_members(
 
 
 class AsyncHttpClient:
-    """Small asynchronous HTTP client wrapper around ``httpx2``."""
+    """Small asynchronous HTTP client wrapper around ``httpx2``.
+
+    Unlike :class:`HttpClient` it has **no per-host traffic control**: no
+    :class:`HostPolicy` (pacing, ``429`` pause, circuit breaker,
+    ``max_concurrency``, ``max_redirects``, ``deadline``) and no
+    ``min_interval`` spacing. Passing ``host_policies`` or a ``min_interval``
+    above zero raises ``ValueError`` rather than being ignored without a
+    word; use :class:`HttpClient` (in a thread) when the host needs a policy.
+    Only the retry loop (``attempts``, ``retry_base_delay`` and the server's
+    ``Retry-After``) applies.
+    """
 
     def __init__(
         self,
@@ -1767,18 +1949,34 @@ class AsyncHttpClient:
         self.cookies = cookies or httpx2.Cookies()
         self.limits = limits or DEFAULT_LIMITS
         self.emulate_browser = emulate_browser
-        self.host_policies = dict(host_policies or {})
-        self._min_interval = max(0.0, float(min_interval))
+        if host_policies:
+            raise ValueError(
+                "AsyncHttpClient does not apply host_policies (no pacing, 429 "
+                "pause or circuit breaker); use HttpClient for hosts that need "
+                "a HostPolicy"
+            )
+        if min_interval > 0:
+            raise ValueError(
+                "AsyncHttpClient does not apply min_interval; use HttpClient "
+                "(or space the calls yourself)"
+            )
+        self.host_policies: dict[str, HostPolicy] = {}
+        """Always empty: the async client reads no host policy."""
+        self._min_interval = 0.0
         self._async_client: httpx2.AsyncClient | None = None
 
     @property
     def min_interval(self) -> float:
-        """Minimum spacing in seconds between consecutive requests."""
+        """Always ``0.0``: the async client does not space requests."""
         return self._min_interval
 
     @min_interval.setter
     def min_interval(self, value: float) -> None:
-        self._min_interval = max(0.0, float(value))
+        if float(value) > 0:
+            raise ValueError(
+                "AsyncHttpClient does not apply min_interval; use HttpClient "
+                "(or space the calls yourself)"
+            )
 
     def _build_async_client(self) -> httpx2.AsyncClient:
         return httpx2.AsyncClient(
@@ -1879,7 +2077,11 @@ class AsyncHttpClient:
                 )
             )
             if response.status_code in RETRY_STATUS_CODES:
-                raise RetryableHttpStatusError(str(response.url), response.status_code)
+                raise RetryableHttpStatusError(
+                    str(response.url),
+                    response.status_code,
+                    retry_after=_parse_retry_after(response.headers.get("Retry-After")),
+                )
             try:
                 response.raise_for_status()
             except httpx2.HTTPStatusError as exc:

@@ -17,7 +17,6 @@
  "get_503_com_retry_after_espera_o_que_o_servidor_pediu": "o assíncrono não obedece o Retry-After (nem o do GET nem o do HEAD): espera o atraso exponencial",
  "get_503_esgota_as_tentativas": "o erro do GET que esgota as tentativas chega como HttpStatusError, não RetryableHttpStatusError",
  "get_persistente_503_depois_ok": "o assíncrono não obedece o Retry-After (nem o do GET nem o do HEAD): espera o atraso exponencial",
- "novo_head_503_com_retry_after_depois_ok": "o assíncrono não obedece o Retry-After (nem o do GET nem o do HEAD): espera o atraso exponencial",
  "novo_ritmo_do_host_pausa_entre_os_pedidos": "o assíncrono não aplica o min_interval da política do host",
  "prazo_com_head_lento_conta_desde_antes_do_head": "o assíncrono não aplica o prazo (deadline) da política do host",
  "prazo_estourado_nao_repete_nem_com_tentativas_sobrando": "o assíncrono não aplica o prazo (deadline) da política do host",

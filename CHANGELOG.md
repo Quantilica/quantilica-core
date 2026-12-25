@@ -5,6 +5,29 @@ Todas as mudanças notáveis deste projeto serão documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [Não lançado]
+
+### Alterado
+
+- **`AsyncHttpClient` recusa `host_policies` e `min_interval` acima de zero com `ValueError`.** O cliente assíncrono nunca leu a política do host (sem disjuntor, balde de fichas, pausa de 429, espaçamento, `max_concurrency`, `max_redirects` nem `deadline`), mas aceitava os dois parâmetros e os ignorava em silêncio. Nenhum fetcher, o `quantilica-workers`, a CLI nem o `analytics` os passavam (`ibge-sidra-fetcher` cria `AsyncHttpClient(timeout=...)`; o `rtn-fetcher` só recebe um cliente pronto), então nada que existe quebra; quem precisar de política num host usa `HttpClient`. `host_policies={}` e `min_interval=0` seguem aceitos. As docstrings de `HostPolicy` e do cliente assíncrono dizem isso.
+- **Para quem já usa `host_policies` com `breaker_threshold > 0`, o disjuntor muda assim:**
+  - Um `4xx` fora de `breaker_statuses` (`404`, `400`, `403` sem página de bloqueio) passa a ser **neutro**: antes contava como sucesso e zerava a contagem (um `405` e um `404` alternados nunca abriam o disjuntor). Agora não conta falha, não zera a contagem e não fecha um disjuntor meio-aberto; a sonda que recebe um `4xx` libera o lugar e o próximo pedido sonda de novo (o disjuntor nunca fica preso). Só `2xx`/`3xx` contam como sucesso. Um `5xx` fora de `breaker_statuses` e sem página HTML de manutenção continua não abrindo o disjuntor (liste `502`/`503` em `breaker_statuses` para contá-los).
+  - Uma **chamada lógica conta no máximo uma falha**, por mais tentativas que faça: `get()` com `attempts=5` e `breaker_threshold=3` abria o disjuntor sozinho. O número de tentativas e as exceções entregues não mudam.
+  - Um `429` listado em `breaker_statuses` agora conta como falha (era ignorado: o retorno antecipado do `429` pulava o disjuntor). A pausa do host (`backoff_base`) continua igual.
+  - A resposta é atribuída ao **host que respondeu** quando ele tem política própria (portal que redireciona para um CDN com política: o `405` do CDN abre o disjuntor do CDN, não o do portal); sem política própria, continua no host pedido. Declare a política no host que você realmente pede.
+  - Só a sonda fecha ou reabre um disjuntor aberto ou meio-aberto: o sucesso ou a falha tardia de um pedido que já estava em voo quando ele abriu não muda nada (antes a falha tardia regravava o instante de abertura e esticava o `breaker_cooldown`, e o sucesso tardio fechava o disjuntor no meio da sonda).
+  - Quem esperou a pausa do `429` ou o balde de fichas consulta o disjuntor de novo antes de enviar, sem tomar uma segunda sonda; se ele abriu enquanto dormia, recebe `CircuitOpenError`.
+  - `stream()` que recebe `2xx` com `Content-Type: text/html` numa URL que não parece página (`.zip`, `.csv`, caminho de API) conta como neutro, não como sucesso (não lê o corpo, então não confirma a manutenção). Era sucesso e zerava a contagem.
+  - `HostPolicy.deadline` em `request()` passa a contar desde o início da chamada (tentativas, esperas e ritmo incluídos), e o estouro levanta `DeadlineExceededError` (não repetível, como o do download), em vez de `TimeoutError` (que era repetido, contrariando a docstring). Uma sonda cortada pelo prazo é neutra: não conta como falha do servidor. `DeadlineExceededError` passa a sair também de `quantilica.core`.
+  - As chaves de `host_policies` são normalizadas com `.lower()` no construtor (chave `"API.Example.com"` agora vale). Quem acrescenta chave depois (`client.host_policies[host] = ...`) deve usá-la já em minúsculas. A porta e o esquema não fazem parte da chave: `http://h:8080` e `https://h` dividem política e estado.
+- **`ratelimit.CircuitBreaker`: `record_success`/`record_failure` aceitam o `ticket` da sonda; `HostGuard` ganha `register_reply` e `register_ok`/`register_down` aceitam o `ticket`.** Sem `ticket` (a API de antes) o chamador é tomado por sonda quando há uma em voo, como antes. Novo `CircuitBreaker.peek()` (consulta sem tomar a sonda).
+
+### Corrigido
+
+- **`AsyncHttpClient.request` obedece o `Retry-After`.** Antes ignorava o cabeçalho e esperava o atraso exponencial (um `429` com `Retry-After: 30` esperava 1 s); agora espera o que o servidor pediu, com o mesmo teto `retry_after_max` do cliente síncrono. Alcança o `head` e os métodos que usam `request`; o download assíncrono, que tem laço próprio, não muda.
+- **`Retry-After` não finito ou absurdo não bloqueia mais o host.** `inf`, `nan`, `1e308` e datas além de 30 dias passam a valer como ausência de cabeçalho (antes, com `retry_after_max=None` e `backoff_base`, `inf` pausava o host para sempre e `1e308` estourava o `sleep`). Negativo e data passada seguem valendo `0`.
+- **Marcadores de bloqueio: "human verification" e "captcha"** entram na detecção de página HTML de manutenção/WAF (`looks_like_maintenance_html`), sob as mesmas condições estritas de antes.
+
 ## [0.40.1] - 2026-12-24
 
 ### Corrigido

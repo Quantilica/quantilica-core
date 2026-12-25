@@ -1904,6 +1904,9 @@ def executar(
         for chave in sem_equivalente:
             del kwargs[chave]
         opcoes.pop("jitter")
+        # O assíncrono não lê política de host e recusa recebê-la (ValueError);
+        # nunca teve efeito ali, então o retrato não muda sem ela.
+        opcoes.pop("host_policies", None)
         chamar = _chamada_assincrona(spec, opcoes, alvo, kwargs)
     else:
         chamar = _chamada_sincrona(spec, opcoes, alvo, kwargs)

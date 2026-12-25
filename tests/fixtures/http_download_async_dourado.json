@@ -5637,7 +5637,7 @@
    "INFO Finished download-with-manifest-async elapsed=<T> target=dados.csv url=https://srv.test/dados/dados.csv"
   ],
   "pausas": [
-   1.0
+   7.0
   ],
   "pedidos": [
    {

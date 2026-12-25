@@ -8,6 +8,7 @@ from .ckan import (
     pick_resources,
 )
 from .exceptions import (
+    DeadlineExceededError,
     EmptyPayloadError,
     InvalidPayloadSignatureError,
     TooManyRedirects,
@@ -100,6 +101,7 @@ __all__ = [
     "CkanError",
     "DatasetDescriptor",
     "DatasetManifest",
+    "DeadlineExceededError",
     "DownloadManifest",
     "EmptyPayloadError",
     "ExecutionManifest",
