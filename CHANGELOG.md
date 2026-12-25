@@ -5,6 +5,12 @@ Todas as mudanças notáveis deste projeto serão documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [0.42.0] - 2026-12-25
+
+### Adicionado
+
+- **`"telecomunicacoes"` no vocabulário `DOCS_PASTAS`** (a seção de telecomunicações em `docs/docs/fontes/`). Um registro do ecossistema com `docs_pasta = "telecomunicacoes"` passa a carregar em `carrega_registro_ecossistema`; é a pasta do `anatel-fetcher`. O vocabulário só cresce (os valores anteriores e a mensagem de recusa de um valor fora dele não mudam, e a lista da mensagem passa a incluir o novo).
+
 ## [0.41.0] - 2026-12-25
 
 > **Quebra de contrato (versão minor, como pede o 0.x):** (1) `AsyncHttpClient(host_policies=..., min_interval=...)` com política não vazia ou `min_interval > 0` passa a levantar `ValueError` (antes aceitava e ignorava); (2) `request()` com `HostPolicy.deadline` estourado passa a levantar `DeadlineExceededError`, que **não** é repetida, no lugar de `TimeoutError`, que era repetida até esgotar `attempts` (quem capturava `TimeoutError` desse prazo precisa capturar `DeadlineExceededError`). Nenhum consumidor do ecossistema é afetado pelo (1) (nenhum passa política ao assíncrono).
