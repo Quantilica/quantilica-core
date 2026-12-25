@@ -23,6 +23,7 @@ from quantilica.core import (
     HttpClient,
     MaintenancePageError,
 )
+from quantilica.core.exceptions import QuantilicaError
 from quantilica.core.http import HttpStatusError, _parse_retry_after
 from quantilica.core.retry import RetryError
 
@@ -129,7 +130,7 @@ def _redirecting_handler(seen):
     return handler
 
 
-def test_answer_is_booked_to_the_host_that_sent_it():
+def test_both_hosts_with_policy_hear_the_answer():
     seen: list[str] = []
     policy = HostPolicy(min_interval=0.0, breaker_threshold=1)
     client, _ = _make(
@@ -141,7 +142,92 @@ def test_answer_is_booked_to_the_host_that_sent_it():
         client.get("https://portal.example.gov/download/x")
     assert seen == ["portal.example.gov", "cdn.example.gov"]
     assert _breaker(client, "https://cdn.example.gov/").state == "open"
-    assert _breaker(client, "https://portal.example.gov/").state == "closed"
+    assert _breaker(client, "https://portal.example.gov/").state == "open"
+
+
+def test_redirect_to_a_failing_cdn_stops_at_the_requested_host():
+    """portal -> 302 -> CDN that answers 405: the portal's breaker holds the traffic."""
+    seen: list[str] = []
+    policy = HostPolicy(min_interval=0.0, breaker_threshold=2)
+    client, _ = _make(
+        _redirecting_handler(seen),
+        policies={"portal.example.gov": policy, "cdn.example.gov": policy},
+        attempts=1,
+    )
+    refused = 0
+    for _ in range(10):
+        try:
+            client.get("https://portal.example.gov/download/x")
+        except CircuitOpenError:
+            refused += 1
+        except HttpStatusError:
+            pass
+    assert seen.count("cdn.example.gov") == 2  # two sends reach the CDN, no more
+    assert refused == 8
+    assert _breaker(client, "https://portal.example.gov/").state == "open"
+
+
+def test_429_of_the_cdn_pauses_the_requested_host_too():
+    def handler(request):
+        if request.url.host == "portal.example.gov":
+            return httpx2.Response(
+                302, headers={"Location": "https://cdn.example.gov/f.zip"}
+            )
+        return httpx2.Response(429)
+
+    policy = HostPolicy(min_interval=0.0, backoff_base=60.0)
+    client, clock = _make(
+        handler,
+        policies={"portal.example.gov": policy, "cdn.example.gov": policy},
+        attempts=1,
+    )
+    with pytest.raises(RetryError):
+        client.get("https://portal.example.gov/download/x")
+    for host in ("portal.example.gov", "cdn.example.gov"):
+        guard = client._guard_for(f"https://{host}/")
+        assert guard is not None
+        assert guard._blocked_until - clock.now == pytest.approx(60.0)
+
+
+def test_probe_of_the_requested_host_is_closed_by_a_redirected_200():
+    def handler(request):
+        if request.url.host == "portal.example.gov":
+            return httpx2.Response(
+                302, headers={"Location": "https://cdn.example.gov/f.zip"}
+            )
+        return httpx2.Response(200, json=1)
+
+    policy = HostPolicy(min_interval=0.0, breaker_threshold=1, breaker_cooldown=30.0)
+    client, clock = _make(
+        handler,
+        policies={"portal.example.gov": policy, "cdn.example.gov": policy},
+        attempts=1,
+    )
+    portal = "https://portal.example.gov/download/x"
+    guard = client._guard_for(portal)
+    assert guard is not None
+    guard.register_down()
+    clock.now += 31
+    assert client.get_json(portal) == 1  # the probe went through the CDN
+    assert _breaker(client, portal).state == "closed"  # and the portal heard it
+
+
+def test_probe_of_the_requested_host_reopens_on_a_redirected_405():
+    seen: list[str] = []
+    policy = HostPolicy(min_interval=0.0, breaker_threshold=1, breaker_cooldown=30.0)
+    client, clock = _make(
+        _redirecting_handler(seen),
+        policies={"portal.example.gov": policy, "cdn.example.gov": policy},
+        attempts=1,
+    )
+    portal = "https://portal.example.gov/download/x"
+    guard = client._guard_for(portal)
+    assert guard is not None
+    guard.register_down()
+    clock.now += 31
+    with pytest.raises(HttpStatusError):
+        client.get(portal)
+    assert _breaker(client, portal).state == "open"
 
 
 def test_answer_of_a_host_without_policy_is_booked_to_the_requested_host():
@@ -158,22 +244,18 @@ def test_answer_of_a_host_without_policy_is_booked_to_the_requested_host():
     assert _breaker(client, "https://portal.example.gov/").state == "open"
 
 
-def test_probe_of_the_requested_host_is_freed_when_another_host_answers():
+def test_the_host_that_answered_is_the_only_one_when_the_asked_host_has_none():
     seen: list[str] = []
-    policy = HostPolicy(min_interval=0.0, breaker_threshold=1, breaker_cooldown=30.0)
-    client, clock = _make(
+    policy = HostPolicy(min_interval=0.0, breaker_threshold=1)
+    client, _ = _make(
         _redirecting_handler(seen),
-        policies={"portal.example.gov": policy, "cdn.example.gov": policy},
+        policies={"cdn.example.gov": policy},
         attempts=1,
     )
-    portal = "https://portal.example.gov/download/x"
-    client._guard_for(portal).register_down()  # type: ignore[union-attr]
-    clock.now += 31
     with pytest.raises(HttpStatusError):
-        client.get(portal)  # the probe of the portal is answered by the CDN
-    portal_breaker = _breaker(client, portal)
-    assert portal_breaker.state == "half-open"  # not stuck, not re-opened
-    assert portal_breaker.enter()[1] is not None
+        client.get("https://portal.example.gov/download/x")
+    assert _breaker(client, "https://cdn.example.gov/").state == "open"
+    assert client._guard_for("https://portal.example.gov/") is None
 
 
 # --- 4: uma chamada lógica conta no máximo uma falha ----------------------------
@@ -367,7 +449,7 @@ def test_404_still_resets_the_429_streak():
     assert guard is not None and guard._consecutive_429 == 1
 
 
-def test_probe_that_gets_404_is_neutral_and_never_wedges_the_breaker():
+def test_probe_that_gets_404_closes_the_circuit():
     answers = [405, 404, 200]
 
     def handler(request):
@@ -382,11 +464,97 @@ def test_probe_that_gets_404_is_neutral_and_never_wedges_the_breaker():
     client, clock = _make(handler, policy, attempts=1)
     _trip(client, clock, 30.0)
     with pytest.raises(HttpStatusError):
-        client.get(URL)  # the probe gets a 404
+        client.get(URL)  # the probe gets a 404: the server is answering normally
     breaker = _breaker(client)
-    assert breaker.state == "half-open"  # neither closed nor re-opened...
-    assert client.get_json(URL) == 1  # ...and the next request probes and closes it
     assert breaker.state == "closed"
+    assert client.get_json(URL) == 1
+
+
+def test_only_404s_after_the_cooldown_do_not_keep_the_circuit_half_open():
+    def handler(request):
+        return httpx2.Response(405 if request.url.path == "/trip" else 404)
+
+    policy = HostPolicy(min_interval=0.0, breaker_threshold=1, breaker_cooldown=30.0)
+    client, clock = _make(handler, policy, attempts=1)
+    with pytest.raises(HttpStatusError):
+        client.get(f"https://{HOST}/trip")
+    clock.now += 31
+    for _ in range(5):
+        with pytest.raises(HttpStatusError):  # never a CircuitOpenError
+            client.get(f"https://{HOST}/missing")
+    assert _breaker(client).state == "closed"
+
+
+def test_404_when_closed_stays_neutral_for_the_count():
+    def handler(request):
+        return httpx2.Response(404)
+
+    client, _ = _make(
+        handler, HostPolicy(min_interval=0.0, breaker_threshold=3), attempts=1
+    )
+    breaker = _breaker(client)
+    breaker.record_failure()
+    with pytest.raises(HttpStatusError):
+        client.get(URL)
+    assert breaker._failures == 1  # not cleared, not raised
+
+
+def test_probe_that_gets_a_403_block_page_reopens():
+    def handler(request):
+        if request.url.path == "/trip":
+            return httpx2.Response(405)
+        return httpx2.Response(
+            403,
+            content=b"<html>Access Denied</html>",
+            headers={"Content-Type": "text/html"},
+        )
+
+    policy = HostPolicy(min_interval=0.0, breaker_threshold=1, breaker_cooldown=30.0)
+    client, clock = _make(handler, policy, attempts=1)
+    with pytest.raises(HttpStatusError):
+        client.get(f"https://{HOST}/trip")
+    clock.now += 31
+    with pytest.raises(HttpStatusError):
+        client.get(URL)
+    assert _breaker(client).state == "open"
+
+
+def test_stream_probe_that_gets_a_403_stays_neutral():
+    """A stream cannot tell a block page from a plain 403: no verdict."""
+
+    def handler(request):
+        return httpx2.Response(405 if request.url.path == "/trip" else 403)
+
+    policy = HostPolicy(min_interval=0.0, breaker_threshold=1, breaker_cooldown=30.0)
+    client, clock = _make(handler, policy, attempts=1)
+    with pytest.raises(HttpStatusError):
+        client.get(f"https://{HOST}/trip")
+    clock.now += 31
+    with pytest.raises(HttpStatusError):
+        _stream_get(client, URL)
+    breaker = _breaker(client)
+    assert breaker.state == "half-open"
+    assert breaker.enter()[1] is not None
+
+
+def test_stream_html_probe_keeps_one_request_at_a_time_in_half_open():
+    """Documented limit: HTML where data was asked is no verdict, even for the probe."""
+
+    def handler(request):
+        if request.url.path == "/trip":
+            return httpx2.Response(405)
+        return httpx2.Response(
+            200, content=b"a;b\n1;2\n", headers={"Content-Type": "text/html"}
+        )
+
+    policy = HostPolicy(min_interval=0.0, breaker_threshold=1, breaker_cooldown=30.0)
+    client, clock = _make(handler, policy, attempts=1)
+    with pytest.raises(HttpStatusError):
+        client.get(f"https://{HOST}/trip")
+    clock.now += 31
+    for i in range(4):
+        _stream_get(client, f"https://{HOST}/d{i}.csv")  # each one is the probe
+    assert _breaker(client).state == "half-open"
 
 
 def test_a_5xx_outside_breaker_statuses_does_not_open_the_circuit():
@@ -766,9 +934,65 @@ def test_request_deadline_counts_from_the_start_of_the_call():
     client, clock = _make(handler, policy, attempts=4, retry_base_delay=3.0)
     with pytest.raises(DeadlineExceededError):
         client.get(URL)
-    # t=0 send, +3 s sleep, send, +6 s sleep: past 5 s, the third is not sent.
+    # t=0 send, +3 s sleep, send; the next wait (6 s) does not fit in the 2 s
+    # left: it is not slept, the call ends at once.
     assert len(calls) == 2
+    assert clock.slept == [3.0]
+    assert clock.now == pytest.approx(1003.0)
+
+
+def test_request_deadline_lets_a_wait_that_fits_run():
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx2.Response(503)
+
+    policy = HostPolicy(min_interval=0.0, deadline=3.0)
+    client, clock = _make(handler, policy, attempts=2, retry_base_delay=3.0)
+    with pytest.raises(RetryError):  # slept the whole 3 s, which is the deadline
+        client.get(URL)
+    assert len(calls) == 2
+    assert clock.slept == [3.0]
+
+
+def test_request_without_deadline_sleeps_as_before():
+    def handler(request):
+        return httpx2.Response(503)
+
+    client, clock = _make(
+        handler, HostPolicy(min_interval=0.0), attempts=3, retry_base_delay=3.0
+    )
+    with pytest.raises(RetryError):
+        client.get(URL)
     assert clock.slept == [3.0, 6.0]
+
+
+def test_late_429_is_discarded_but_still_pauses_the_host():
+    def handler(request):
+        clock.now += 0.15  # the answer arrives after the deadline
+        return httpx2.Response(429)
+
+    policy = HostPolicy(min_interval=0.0, deadline=0.1, backoff_base=10.0)
+    client, clock = _make(handler, policy, attempts=3)
+    with pytest.raises(DeadlineExceededError):
+        client.get(URL)
+    guard = client._guard_for(URL)
+    assert guard is not None
+    assert guard._blocked_until - clock.now == pytest.approx(10.0 - 0.0)
+    assert guard._consecutive_429 == 1
+
+
+def test_late_405_still_counts_for_the_breaker():
+    def handler(request):
+        clock.now += 0.15
+        return httpx2.Response(405)
+
+    policy = HostPolicy(min_interval=0.0, deadline=0.1, breaker_threshold=1)
+    client, clock = _make(handler, policy, attempts=1)
+    with pytest.raises(DeadlineExceededError):
+        client.get(URL)
+    assert _breaker(client).state == "open"
 
 
 def test_request_inside_the_deadline_is_unaffected():
@@ -784,7 +1008,7 @@ def test_probe_that_hits_the_deadline_is_not_a_failure_of_the_host():
         if request.url.path == "/trip":
             return httpx2.Response(405)
         clock.now += 5.0
-        return httpx2.Response(200, json=1)
+        return httpx2.Response(502)  # slow, and no verdict either
 
     policy = HostPolicy(
         min_interval=0.0, breaker_threshold=1, breaker_cooldown=30.0, deadline=1.0
@@ -798,6 +1022,25 @@ def test_probe_that_hits_the_deadline_is_not_a_failure_of_the_host():
         client.get(URL)  # the probe was too slow
     assert breaker.state == "half-open"  # not re-opened: slow is not down
     assert breaker.enter()[1] is not None  # and the slot was freed
+
+
+def test_probe_answered_after_the_deadline_still_gives_its_verdict():
+    def handler(request):
+        if request.url.path == "/trip":
+            return httpx2.Response(405)
+        clock.now += 5.0
+        return httpx2.Response(200, json=1)
+
+    policy = HostPolicy(
+        min_interval=0.0, breaker_threshold=1, breaker_cooldown=30.0, deadline=1.0
+    )
+    client, clock = _make(handler, policy, attempts=1)
+    with pytest.raises(HttpStatusError):
+        client.get(f"https://{HOST}/trip")
+    clock.now += 31
+    with pytest.raises(DeadlineExceededError):
+        client.get(URL)  # discarded for the caller...
+    assert _breaker(client).state == "closed"  # ...but the host did answer 200
 
 
 def test_deadline_error_is_exported_like_the_other_errors():
@@ -822,3 +1065,63 @@ def test_maintenance_page_error_still_counts_per_call():
             client.get(URL)
     with pytest.raises(CircuitOpenError):
         client.get(URL)
+
+
+# --- R2: uma chamada lógica de stream/download conta no máximo uma falha ----------
+
+
+def _always_503():
+    n = []
+
+    def handler(request):
+        n.append(request.method)
+        return httpx2.Response(503)
+
+    return handler, n
+
+
+_COUNTS_503 = HostPolicy(
+    min_interval=0.0, breaker_threshold=3, breaker_statuses=frozenset({503})
+)
+
+
+def test_get_bytes_with_progress_counts_a_single_failure_per_call():
+    handler, sent = _always_503()
+    client, _ = _make(handler, _COUNTS_503, attempts=5, retry_base_delay=0.0)
+    with pytest.raises(RetryError):
+        client.get_bytes(URL, progress=lambda done, total: None)
+    assert sent == ["GET"] * 5  # every attempt was made
+    breaker = _breaker(client)
+    assert breaker._failures == 1
+    assert breaker.state == "closed"
+    for _ in range(2):  # three logical calls do open it
+        with pytest.raises((RetryError, CircuitOpenError)):
+            client.get_bytes(URL, progress=lambda done, total: None)
+    assert breaker.state == "open"
+
+
+def test_download_with_manifest_counts_a_single_failure_per_call(tmp_path):
+    handler, sent = _always_503()
+    client, _ = _make(handler, _COUNTS_503, attempts=5, retry_base_delay=0.0)
+    with pytest.raises(RetryError):
+        client.download_with_manifest(
+            URL + ".zip",
+            tmp_path / "x.zip",
+            source_id="s",
+            dataset_id="d",
+            producer="p",
+        )
+    assert sent.count("GET") == 5
+    breaker = _breaker(client)
+    assert breaker._failures == 1
+    assert breaker.state == "closed"
+
+
+def test_each_stream_call_is_its_own_logical_call():
+    handler, _ = _always_503()
+    client, _ = _make(handler, _COUNTS_503, attempts=5, retry_base_delay=0.0)
+    for _ in range(3):
+        with pytest.raises(QuantilicaError):
+            with client.stream("GET", URL):
+                pass
+    assert _breaker(client).state == "open"

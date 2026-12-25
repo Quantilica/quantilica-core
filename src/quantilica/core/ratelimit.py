@@ -13,9 +13,11 @@ can be unit-tested without a network and without real waiting.
   (``405`` on a non-``HEAD`` request, an HTML maintenance/WAF page) and
   rejects further requests for a cooldown, then lets one probe through. A
   probe that ends without a clear verdict (5xx, 429, network error) counts as
-  a failure and re-opens the circuit; a probe that gets a neutral answer (a
-  ``4xx`` outside ``breaker_statuses``, a ``HEAD`` refusal) frees the slot and
-  the circuit stays half-open for the next caller to probe. Only the probe
+  a failure and re-opens the circuit; a probe that gets a normal HTTP answer
+  (``2xx``, or a ``4xx`` outside ``breaker_statuses``) closes it, and one that
+  gets a neutral answer (a ``HEAD`` refusal, HTML where a stream expected
+  data) frees the slot and the circuit stays half-open for the next caller to
+  probe. Only the probe
   closes or re-opens an open circuit: a late answer of a request that was
   already in flight when it opened changes nothing.
 """
@@ -565,7 +567,9 @@ class HostGuard:
         The host is not rate-limiting (the ``429`` streak resets) but the
         answer says nothing about whether it is down: the failure count stays
         and a half-open circuit is not closed. A probe that got it frees its
-        slot (the circuit stays half-open and the next caller probes).
+        slot (the circuit stays half-open and the next caller probes). The
+        client closes the circuit with :meth:`register_ok` instead when the
+        probe got a ``4xx`` with a body it could inspect.
         """
         with self._lock:
             self._consecutive_429 = 0

@@ -40,6 +40,7 @@ from .http import (
     _implied_total,
     _is_content_encoded,
     _is_incomplete,
+    _LogicalCall,
     _mark_verified,
     _mark_verified_sibling_for_url,
     _open_atomic_temp,
@@ -114,6 +115,9 @@ class _Transfer:
     temp_path: Path
     policy: HostPolicy | None
     start_monotonic: float
+    call: Any = None
+    """The ``_LogicalCall`` of the whole download (the sync client only), so its
+    attempts count at most one failure for the circuit breaker."""
     outcome: dict[str, Any] = field(default_factory=dict)
     downloaded: int = 0
     digest: Any = field(default_factory=hashlib.sha256)
@@ -160,7 +164,10 @@ def run_download(client: HttpClient, p: DownloadParams) -> Path:
         fd, temp_path = _open_atomic_temp(p.target)
         os.close(fd)
         tx = _Transfer(
-            temp_path=temp_path, policy=policy, start_monotonic=start_monotonic
+            temp_path=temp_path,
+            policy=policy,
+            start_monotonic=start_monotonic,
+            call=_LogicalCall(client._clock()),
         )
         try:
             kept = _download_and_promote(client, p, tx)
@@ -349,7 +356,9 @@ def _fetch(
     req_headers: Mapping[str, str],
 ) -> None:
     """Abre o GET e grava o corpo no temporário; levanta se a tentativa falha."""
-    with client.stream("GET", p.url, params=p.params, headers=req_headers) as response:
+    with client.stream(
+        "GET", p.url, params=p.params, headers=req_headers, _call=tx.call
+    ) as response:
         resumed = _check_resume(client, p, tx, response)
         _plan_size(p, tx, response)
         _record_outcome(tx, response, resumed=resumed)

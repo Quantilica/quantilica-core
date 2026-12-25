@@ -223,8 +223,11 @@ class HostPolicy:
     but a ``2xx`` ``text/html`` where the URL does not look like a page counts
     as neither success nor failure.
 
-    What each answer does to the breaker (a *logical call*, retries included,
-    counts at most one failure):
+    What each answer does to the breaker. A *logical call* counts at most one
+    failure per host, however many attempts it makes: ``request()`` (and the
+    ``HEAD``/``GET`` pair of ``head_or_get``), ``get_bytes(progress=...)`` and
+    ``download_with_manifest`` (all their attempts and resumes). Each direct
+    ``stream()`` call is a logical call of its own:
 
     - ``2xx``/``3xx``: success; clears the count and, from the half-open
       probe, closes the circuit.
@@ -232,13 +235,22 @@ class HostPolicy:
       maintenance page: failure. **A ``5xx`` outside** ``breaker_statuses``
       **without such a page does not open the circuit** (it is retried like
       always); list ``502``/``503`` in ``breaker_statuses`` to count them.
-    - any other ``4xx`` (``404``, ``400``, ``403`` without a block page...):
-      neutral. The host answered, so it is not rate-limiting, but this says
-      nothing about "down": the count is neither raised nor cleared, and a
-      half-open probe that got it frees its slot (the circuit stays half-open
-      and the next request probes again; it is never stuck).
+    - any other ``4xx`` (``404``, ``400``, ``403`` without a block page...)
+      while the circuit is closed: neutral. The host answered, so it is not
+      rate-limiting, but this says nothing about "down": the count is neither
+      raised nor cleared. **The half-open probe that gets one closes the
+      circuit**: the server is answering normally (a ``403`` that ``request()``
+      recognises as a block page is a failure; a ``stream()`` cannot tell, so
+      its ``403`` leaves the probe without a verdict).
+    - a ``stream()`` ``2xx`` ``text/html`` for a URL that does not look like a
+      page: neutral, also for the probe (it may be a maintenance page and the
+      body is not read). While the circuit is half-open and only such answers
+      come back it stays half-open, letting one request at a time through
+      (the others get ``CircuitOpenError``) until a conclusive answer.
     - the probe that ends in a network error, ``429`` or other ``5xx``: failure,
-      the circuit re-opens. A probe that hits the ``deadline`` is neutral.
+      the circuit re-opens. A probe that hits the ``deadline`` has no verdict
+      of its own: if its answer arrived late the answer still counts, if it
+      did not the probe is freed (neutral, not a failure).
 
     Only the probe closes or re-opens an open circuit; the late answer of a
     request that was already in flight when it opened changes nothing (it
@@ -246,12 +258,16 @@ class HostPolicy:
     ``429`` pause or the bucket is checked against the breaker again before
     it is sent.
 
-    The state belongs to the host that *answered* when that host has a policy
-    of its own (a portal that redirects to a CDN: the CDN's ``405`` counts for
-    the CDN); otherwise to the host that was asked. Declare the policy on the
-    host you actually request, and on the host you are redirected to if its
-    traffic must be guarded too. Keys of ``host_policies`` are host names
-    (lower-cased by the client's constructor; a key set afterwards in
+    The host that was *asked* (when it has a policy) always receives the
+    outcome, with its own probe ticket: its breaker and its ``429`` pause are
+    what hold the traffic back, so a portal that redirects to a CDN that
+    answers ``405`` or ``429`` opens and pauses the portal. If the host that
+    *answered* is another one and also has a policy, it receives the same
+    outcome as well (no ticket: it did not hand out the probe). The host that
+    answered is the only receiver when the host asked has no policy. Declare
+    the policy on the host you actually request, and on the one you are
+    redirected to if its traffic must be guarded too. Keys of ``host_policies``
+    are host names (lower-cased by the client's constructor; a key set afterwards in
     ``client.host_policies`` must already be lower case); the port and the
     scheme are not part of the key: ``http://h:8080`` and ``https://h`` share
     one policy and one state.
@@ -270,8 +286,10 @@ class HostPolicy:
     waits. One that exceeds it raises
     :class:`~quantilica.core.exceptions.DeadlineExceededError` (not retried:
     the deadline covers all the attempts; a response that arrives after it is
-    discarded). A half-open probe cut by the deadline is neutral, not a
-    failure of the host.
+    discarded for the caller, but still booked on the host guard: a late ``429``
+    still pauses the host). A wait between attempts that would not fit in the
+    time left is not slept: the call ends at once. A half-open probe cut by the
+    deadline is not a failure of the host (see above).
 
     ``max_concurrency`` caps the simultaneous requests to the host, for
     ``request()`` and ``stream()`` alike (a stream holds its slot until the
@@ -561,13 +579,13 @@ __all__ = [
 class _LogicalCall:
     """What one call of ``request()`` shares across its retry attempts."""
 
-    __slots__ = ("failed", "started")
+    __slots__ = ("failed_on", "started")
 
     def __init__(self, started: float) -> None:
         self.started = started
         """Clock reading at the start of the call (the ``deadline`` origin)."""
-        self.failed = False
-        """The call already fed the circuit breaker with a failure."""
+        self.failed_on: set[int] = set()
+        """Ids of the host guards the call already fed with a failure."""
 
 
 def _html_where_data_expected(response: httpx2.Response, url: str) -> bool:
@@ -771,6 +789,24 @@ class HttpClient:
                 f"Request deadline of {policy.deadline}s exceeded for {url}"
             )
 
+    def _sleep_within_deadline(
+        self, url: str, call: _LogicalCall, seconds: float
+    ) -> None:
+        """Sleep between attempts, unless the deadline would pass first.
+
+        A wait longer than the time left raises :class:`DeadlineExceededError`
+        at once, instead of sleeping and failing afterwards.
+        """
+        policy = self._policy_for(url)
+        if policy is not None and policy.deadline is not None:
+            left = policy.deadline - (self._clock() - call.started)
+            if seconds > left:
+                raise DeadlineExceededError(
+                    f"Request deadline of {policy.deadline}s exceeded for {url} "
+                    f"(next attempt in {seconds:g}s, {max(left, 0.0):g}s left)"
+                )
+        self._sleep(seconds)
+
     def _acquire_rate_limits(self, url: str) -> int | None:
         """Pace the request; return the half-open probe ticket, if it is one."""
         self._rate_limiter.acquire()
@@ -799,39 +835,42 @@ class HttpClient:
     def _feed_down(
         guard: HostGuard, ticket: int | None, call: _LogicalCall | None
     ) -> None:
-        """Feed the breaker with a failure, once per logical call.
+        """Feed the breaker with a failure, once per logical call and host.
 
         The retry attempts of one call (``attempts=5``, say) are one failure of
         the host, not five. The probe always reports: its verdict is what
         re-opens the circuit.
         """
         if call is not None and ticket is None:
-            if call.failed:
+            if id(guard) in call.failed_on:
                 return
-            call.failed = True
+            call.failed_on.add(id(guard))
         guard.register_down(ticket)
 
-    def _responder(
+    def _destinations(
         self, url: str, response: httpx2.Response, ticket: int | None
-    ) -> tuple[HostGuard | None, HostPolicy | None, str, int | None]:
-        """Pick the guard, policy and URL that own ``response``.
+    ) -> list[tuple[HostGuard, HostPolicy, str, int | None]]:
+        """The ``(guard, policy, url, ticket)`` that must hear about ``response``.
 
-        The host that answered when it differs from the one asked (a redirect)
-        and has a policy of its own; else the host of ``url``. In the first
-        case the probe ``ticket`` of ``url`` learns nothing and is freed, and
-        the answer carries no ticket.
+        The host that was asked, when it has a policy, always hears it, with
+        the probe ``ticket`` it handed out: it is the one whose breaker and
+        pause hold the traffic back. When another host answered (a redirect)
+        and also has a policy, it hears the same outcome too, without a ticket
+        (it did not hand out the probe). A host that answered is the only
+        destination when the host asked has no policy.
         """
+        found: list[tuple[HostGuard, HostPolicy, str, int | None]] = []
         guard = self._guard_for(url)
         policy = self._policy_for(url)
+        if guard is not None and policy is not None:
+            found.append((guard, policy, url, ticket))
         answered = str(response.url)
         if self._extract_host(answered) != self._extract_host(url):
             other_guard = self._guard_for(answered)
             other_policy = self._policy_for(answered)
             if other_guard is not None and other_policy is not None:
-                if guard is not None:
-                    guard.register_neutral(ticket)
-                return other_guard, other_policy, answered, None
-        return guard, policy, url, ticket
+                found.append((other_guard, other_policy, answered, None))
+        return found
 
     def _note_response(
         self,
@@ -843,12 +882,12 @@ class HttpClient:
         ticket: int | None = None,
         call: _LogicalCall | None = None,
     ) -> float | None:
-        """Feed the host guard with a response; return the ``429`` backoff.
+        """Feed the host guards with a response; return the ``429`` backoff.
 
-        The response is booked to the host that sent it when that host has a
-        policy of its own (a redirect to a CDN with its own policy), else to
-        the host of ``url``. In the first case the probe ticket of ``url``
-        learns nothing and is freed.
+        The host that was asked (when it has a policy) always hears the
+        outcome, with its own probe ticket. If a different host answered (a
+        redirect) and has a policy of its own, it hears the same outcome too,
+        without a ticket. See :meth:`_destinations`.
 
         Args:
             method: HTTP method of the request.
@@ -862,16 +901,39 @@ class HttpClient:
 
         Returns:
             float | None: Seconds to wait before retrying when the response
-            was a ``429`` of a host with a policy (``None`` when the policy
-            leaves the delay to the client, or for any other status).
+            was a ``429`` of a host with a policy (the longest of the hosts
+            that heard it; ``None`` when the policy leaves the delay to the
+            client, or for any other status).
 
         Raises:
             MaintenancePageError: A 2xx HTML maintenance page from a host with
                 the circuit breaker enabled.
         """
-        guard, policy, target, ticket = self._responder(url, response, ticket)
-        if guard is None or policy is None:
-            return None
+        backoff: float | None = None
+        page = False
+        for guard, policy, target, tkt in self._destinations(url, response, ticket):
+            delay, is_page = self._book(
+                guard, policy, target, tkt, method, response, inspect_body, call
+            )
+            if delay is not None:
+                backoff = delay if backoff is None else max(backoff, delay)
+            page = page or is_page
+        if page:
+            raise MaintenancePageError(str(response.url), response.status_code)
+        return backoff
+
+    def _book(
+        self,
+        guard: HostGuard,
+        policy: HostPolicy,
+        target: str,
+        ticket: int | None,
+        method: str,
+        response: httpx2.Response,
+        inspect_body: bool,
+        call: _LogicalCall | None,
+    ) -> tuple[float | None, bool]:
+        """Book ``response`` on one host; ``(429 backoff, is a 2xx block page)``."""
         status = response.status_code
         breaker_on = policy.breaker_threshold > 0
         if status == 429:
@@ -879,35 +941,47 @@ class HttpClient:
             backoff = guard.register_429(_parse_retry_after(raw))
             if breaker_on and 429 in policy.breaker_statuses:
                 self._feed_down(guard, ticket, call)
-            return backoff
+            return backoff, False
         if not breaker_on:
             if status < 500:
                 guard.register_ok()
-            return None
-        is_head = method.upper() == "HEAD"
-        if is_head and (status in policy.breaker_statuses or status in (403, 405)):
+            return None, False
+        if method.upper() == "HEAD" and (
+            status in policy.breaker_statuses or status in (403, 405)
+        ):
             # HEAD is often refused where GET works: says nothing.
             guard.register_neutral(ticket)
-            return None
+            return None, False
         down = status in policy.breaker_statuses
-        maintenance = False
-        if (
+        maintenance = (
             not down
             and inspect_body
             and policy.detect_maintenance_html
             and (status >= 500 or status == 403 or status < 300)
-        ):
-            maintenance = looks_like_maintenance_html(
+            and looks_like_maintenance_html(
                 response.headers.get("Content-Type"),
                 response.content[:8192],
                 status=status,
                 expect_html=_expects_html(target),
             )
+        )
         if down or maintenance:
             self._feed_down(guard, ticket, call)
-            if maintenance and status < 300:
-                raise MaintenancePageError(str(response.url), status)
-            return None
+            return None, bool(maintenance and status < 300)
+        self._book_answer(guard, policy, target, ticket, response, inspect_body)
+        return None, False
+
+    @staticmethod
+    def _book_answer(
+        guard: HostGuard,
+        policy: HostPolicy,
+        target: str,
+        ticket: int | None,
+        response: httpx2.Response,
+        inspect_body: bool,
+    ) -> None:
+        """An answer that is no failure: a success, or neutral (see ``HostPolicy``)."""
+        status = response.status_code
         if (
             not inspect_body
             and policy.detect_maintenance_html
@@ -915,14 +989,18 @@ class HttpClient:
             and _html_where_data_expected(response, target)
         ):
             # A stream's body is not read, so a maintenance page cannot be
-            # confirmed; HTML where data was asked is no sign of health.
+            # confirmed; HTML where data was asked is no sign of health, not
+            # even for the probe.
             guard.register_neutral(ticket)
-            return None
-        if status < 400:
+        elif status < 400:
             guard.register_ok(ticket)
         elif status < 500:
-            guard.register_reply(ticket)
-        return None
+            if ticket is not None and (inspect_body or status != 403):
+                # The half-open probe got a normal HTTP answer (no block page
+                # in it): the server is responding, the circuit closes.
+                guard.register_ok(ticket)
+            else:
+                guard.register_reply(ticket)
 
     @property
     def min_interval(self) -> float:
@@ -1075,8 +1153,6 @@ class HttpClient:
                     response = _send(c)
                     self.cookies.update(response.cookies)
 
-            self._enforce_deadline(url, call)
-
             elapsed = time.perf_counter() - start
             self.logger.debug(
                 bind_context(
@@ -1090,6 +1166,9 @@ class HttpClient:
             backoff = self._note_response(
                 method, url, response, inspect_body=True, ticket=ticket, call=call
             )
+            # After booking: a late answer is discarded, but what it says about
+            # the host (a 429 pause, a 405) is still true.
+            self._enforce_deadline(url, call)
             if response.status_code in RETRY_STATUS_CODES:
                 retry_after = (
                     backoff
@@ -1128,7 +1207,7 @@ class HttpClient:
             jitter=self.jitter,
             retry_exceptions=DEFAULT_RETRY_EXCEPTIONS,
             max_retry_after=self.retry_after_max,
-            sleep=lambda seconds: self._sleep(seconds),
+            sleep=lambda seconds: self._sleep_within_deadline(url, call, seconds),
         )
 
     def get(
@@ -1354,12 +1433,16 @@ class HttpClient:
         if progress is None:
             return self.get(url, params=params, headers=headers).content
 
+        call = _LogicalCall(self._clock())
+
         def _stream_attempt() -> bytes:
             if progress is not None:
                 progress(0, 0)
             downloaded = 0
             chunks = []
-            with self.stream("GET", url, params=params, headers=headers) as response:
+            with self.stream(
+                "GET", url, params=params, headers=headers, _call=call
+            ) as response:
                 total = int(response.headers.get("Content-Length", 0) or 0)
                 for chunk in response.iter_bytes(chunk_size=DEFAULT_STREAM_CHUNK_SIZE):
                     chunks.append(chunk)
@@ -1374,6 +1457,7 @@ class HttpClient:
             base_delay=self.retry_base_delay,
             retry_exceptions=DEFAULT_RETRY_EXCEPTIONS,
             max_retry_after=self.retry_after_max,
+            sleep=lambda seconds: self._sleep(seconds),
         )
 
     def get_text(
@@ -1656,6 +1740,7 @@ class HttpClient:
         params: Mapping[str, Any] | None = None,
         headers: Mapping[str, str] | None = None,
         data: Any | None = None,
+        _call: _LogicalCall | None = None,
     ):
         """Open a streaming HTTP request.
 
@@ -1665,6 +1750,9 @@ class HttpClient:
             params: Optional query parameters.
             headers: Optional headers.
             data: Optional form data.
+            _call: Private. The logical call (``get_bytes``, a download) this
+                stream is one attempt of, so that its retries count at most one
+                failure for the circuit breaker.
 
         Yields:
             httpx2.Response: The HTTP response stream.
@@ -1700,6 +1788,7 @@ class HttpClient:
                     headers=headers,
                     data=data,
                     ticket=ticket,
+                    call=_call,
                 ) as response:
                     yield response
             finally:
@@ -1715,6 +1804,7 @@ class HttpClient:
         headers: Mapping[str, str] | None,
         data: Any | None,
         ticket: int | None,
+        call: _LogicalCall | None = None,
     ):
         if self._client is not None:
             # Sessão persistente — reusa o pool.
@@ -1722,7 +1812,9 @@ class HttpClient:
                 method, url, params=params, headers=headers, data=data
             ) as response:  # noqa: E501
                 self.cookies.update(response.cookies)
-                backoff = self._note_response(method, url, response, ticket=ticket)
+                backoff = self._note_response(
+                    method, url, response, ticket=ticket, call=call
+                )
                 if response.status_code in RETRY_STATUS_CODES:
                     raw_ra = response.headers.get("Retry-After")
                     retry_after = (
@@ -1755,7 +1847,9 @@ class HttpClient:
             ) as client:
                 with client.stream(method, url, params=params, data=data) as response:
                     self.cookies.update(response.cookies)
-                    backoff = self._note_response(method, url, response, ticket=ticket)
+                    backoff = self._note_response(
+                        method, url, response, ticket=ticket, call=call
+                    )
                     if response.status_code in RETRY_STATUS_CODES:
                         retry_after = (
                             backoff
