@@ -12,12 +12,18 @@ can be unit-tested without a network and without real waiting.
 - :class:`CircuitBreaker`: opens after N consecutive "host is down" signals
   (``405`` on a non-``HEAD`` request, an HTML maintenance/WAF page) and
   rejects further requests for a cooldown, then lets one probe through. A
-  probe that ends without a clear success (5xx, 429, network error) counts as
-  a failure and re-opens the circuit.
+  probe that ends without a clear verdict (5xx, 429, network error) counts as
+  a failure and re-opens the circuit; a probe that gets a neutral answer (a
+  ``4xx`` outside ``breaker_statuses``, a ``HEAD`` refusal) frees the slot and
+  the circuit stays half-open for the next caller to probe. Only the probe
+  closes or re-opens an open circuit: a late answer of a request that was
+  already in flight when it opened changes nothing.
 """
 
 from __future__ import annotations
 
+import enum
+import math
 import re
 import threading
 import time
@@ -46,6 +52,8 @@ _MAINTENANCE_MARKERS = (
     "under maintenance",
     "request rejected",
     "access denied",
+    "human verification",
+    "captcha",
 )
 _HTML_PREFIXES = ("<!doctype html", "<html", "<head", "<body", "<script")
 
@@ -64,6 +72,12 @@ class CircuitOpenError(FetchError):
         )
         self.host = host
         self.retry_in = retry_in
+
+
+class _Unset(enum.Enum):
+    """Marker for "the caller did not say which request it is" (legacy calls)."""
+
+    UNSET = 0
 
 
 _BODY_LIMIT = 8192
@@ -276,20 +290,78 @@ class CircuitBreaker:
         """
         return self.enter()[0]
 
-    def record_success(self) -> None:
-        """A normal response closes the circuit and clears the count."""
-        with self._lock:
-            self._failures = 0
-            self._opened_at = None
-            self._probing = False
+    def peek(self) -> float:
+        """Seconds to wait while the circuit is not closed; ``0.0`` if closed.
 
-    def record_failure(self) -> None:
-        """A "host is down" signal; opens (or re-opens) at the threshold."""
+        Never takes the probe slot: it is the second look of a request that
+        was admitted while the circuit was closed and slept (host-wide ``429``
+        pause, token bucket) before sending, so it must not go out if the
+        circuit opened meanwhile. In ``half-open`` it answers like a request
+        refused during a probe (``max(cooldown, 1)``): a request admitted
+        before the circuit opened is not the probe.
+        """
+        if self.threshold <= 0:
+            return 0.0
+        with self._lock:
+            state = self._state_locked()
+            if state == "closed":
+                return 0.0
+            if state == "half-open":
+                return max(self.cooldown, 1.0)
+            assert self._opened_at is not None
+            return max(0.0, self.cooldown - (self._clock() - self._opened_at))
+
+    def _is_probe_locked(self, ticket: int | None | _Unset) -> bool:
+        """Whether ``ticket`` is the probe in flight (a legacy call is taken as it)."""
+        if not self._probing:
+            return False
+        return ticket is _Unset.UNSET or ticket == self._probe_gen
+
+    def record_success(self, ticket: int | None | _Unset = _Unset.UNSET) -> None:
+        """A normal response: clears the count and, from the probe, closes the circuit.
+
+        While the circuit is open or half-open only the probe can close it: a
+        success of a request that was already in flight when the circuit
+        opened is old news about the host and is ignored. A call without
+        ``ticket`` (the pre-ticket API) is taken as the probe's.
+
+        Args:
+            ticket: The ticket :meth:`enter` gave this request (``None`` for a
+                request that was not the probe).
+        """
+        with self._lock:
+            if self._opened_at is None:
+                self._failures = 0
+                return
+            if ticket is _Unset.UNSET or self._is_probe_locked(ticket):
+                self._failures = 0
+                self._opened_at = None
+                self._probing = False
+
+    def record_failure(self, ticket: int | None | _Unset = _Unset.UNSET) -> None:
+        """A "host is down" signal; opens at the threshold, or re-opens a probe.
+
+        ``_opened_at`` is only written when the circuit goes from closed to
+        open and when the probe reports: a late failure of a request that was
+        already in flight changes nothing, so it cannot stretch the cooldown.
+        A call without ``ticket`` (the pre-ticket API) is taken as the probe's
+        when one is in flight.
+
+        Args:
+            ticket: The ticket :meth:`enter` gave this request (``None`` for a
+                request that was not the probe).
+        """
         if self.threshold <= 0:
             return
         with self._lock:
-            self._failures += 1
-            if self._probing or self._failures >= self.threshold:
+            if self._opened_at is None:
+                self._failures += 1
+                if self._failures >= self.threshold:
+                    self._opened_at = self._clock()
+                    self._probing = False
+                return
+            if self._is_probe_locked(ticket):
+                self._failures += 1
                 self._opened_at = self._clock()
                 self._probing = False
 
@@ -396,11 +468,20 @@ class HostGuard:
         if retry_in > 0:
             raise CircuitOpenError(host, retry_in)
         try:
+            waited = False
             with self._lock:
                 penalty = self._blocked_until - self._clock()
             if penalty > 0:
                 self._sleep(penalty)
-            self.bucket.acquire()
+                waited = True
+            if self.bucket.acquire() > 0:
+                waited = True
+            if waited and ticket is None:
+                # Admitted while closed, then slept: the circuit may have
+                # opened meanwhile. Look again, without taking a second probe.
+                retry_in = self.breaker.peek()
+                if retry_in > 0:
+                    raise CircuitOpenError(host, retry_in)
         except BaseException:
             self.breaker.release(ticket)
             raise
@@ -427,7 +508,11 @@ class HostGuard:
             off (no ``backoff_base``): the ``Retry-After`` as sent, or
             ``None`` when there is none (the caller picks its own delay).
         """
-        has_header = retry_after is not None and retry_after > 0
+        # NaN and infinity say "never": no server waits forever, so they are
+        # no header at all (``0 < nan`` and ``inf`` fail the test below).
+        has_header = (
+            retry_after is not None and math.isfinite(retry_after) and retry_after > 0
+        )
         if self.backoff_base is None:
             return float(retry_after) if has_header and retry_after else None
         if (
@@ -463,15 +548,38 @@ class HostGuard:
             self._blocked_until = max(self._blocked_until, now + delay)
         return delay
 
-    def register_ok(self) -> None:
-        """A normal response resets the 429 streak and the breaker."""
+    def register_ok(self, ticket: int | None | _Unset = _Unset.UNSET) -> None:
+        """A normal response resets the 429 streak and the breaker.
+
+        Args:
+            ticket: The probe ticket of the request (``None`` when it was not
+                the probe). Only the probe closes an open circuit.
+        """
         with self._lock:
             self._consecutive_429 = 0
-        self.breaker.record_success()
+        self.breaker.record_success(ticket)
 
-    def register_down(self) -> None:
-        """A maintenance/405 signal: feed the circuit breaker."""
-        self.breaker.record_failure()
+    def register_reply(self, ticket: int | None = None) -> None:
+        """A real answer that is not a success (a ``4xx`` the policy ignores).
+
+        The host is not rate-limiting (the ``429`` streak resets) but the
+        answer says nothing about whether it is down: the failure count stays
+        and a half-open circuit is not closed. A probe that got it frees its
+        slot (the circuit stays half-open and the next caller probes).
+        """
+        with self._lock:
+            self._consecutive_429 = 0
+        self.breaker.release(ticket)
+
+    def register_down(self, ticket: int | None | _Unset = _Unset.UNSET) -> None:
+        """A maintenance/405 signal: feed the circuit breaker.
+
+        Args:
+            ticket: The probe ticket of the request (``None`` when it was not
+                the probe). A failure of the probe re-opens the circuit; a late
+                failure of any other request while it is open changes nothing.
+        """
+        self.breaker.record_failure(ticket)
 
     def register_neutral(self, ticket: int | None = None) -> None:
         """A response that says nothing about the host (e.g. ``HEAD`` ``405``).

@@ -683,3 +683,158 @@ def test_stream_does_not_inspect_the_body():
     with client.stream("GET", URL) as response:
         assert response.status_code == 200
     assert client._guard_for(URL).breaker.state == "closed"
+
+
+# --- revisão do disjuntor: o breaker e o guard por dentro -----------------------
+
+
+def _half_open(threshold: int = 1, cooldown: float = 60.0):
+    clock = FakeClock()
+    breaker = CircuitBreaker(threshold, cooldown, clock=clock)
+    for _ in range(threshold):
+        breaker.record_failure()
+    clock.now += cooldown + 1
+    assert breaker.state == "half-open"
+    return clock, breaker
+
+
+def test_late_failure_does_not_stretch_the_cooldown():
+    clock = FakeClock()
+    breaker = CircuitBreaker(2, 60.0, clock=clock)
+    breaker.record_failure()
+    breaker.record_failure()  # opened at t=1000
+    for _ in range(3):  # requests that were already in flight fail late
+        clock.now += 15
+        breaker.record_failure(None)
+    assert breaker.state == "open"  # t=1045
+    clock.now += 16  # t=1061: the original cooldown (1060) elapsed
+    assert breaker.state == "half-open"
+
+
+def test_late_failure_during_the_probe_leaves_the_probe_alone():
+    clock, breaker = _half_open()
+    _, ticket = breaker.enter()
+    assert ticket is not None
+    breaker.record_failure(None)  # an old request fails while the probe flies
+    assert breaker.state == "half-open"
+    assert breaker.enter()[0] > 0  # the probe is still the only one in flight
+    breaker.record_success(ticket)
+    assert breaker.state == "closed"
+
+
+def test_success_of_a_non_probe_request_does_not_close_the_circuit():
+    clock, breaker = _half_open()
+    _, ticket = breaker.enter()
+    breaker.record_success(None)  # an old request that was in flight
+    assert breaker.state == "half-open"
+    assert breaker.enter()[0] > 0  # the probe slot is still taken
+    breaker.record_failure(ticket)  # the probe's own verdict still counts
+    assert breaker.state == "open"
+
+
+def test_success_of_an_old_request_does_not_close_an_open_circuit():
+    breaker = CircuitBreaker(1, 60.0, clock=FakeClock())
+    breaker.record_failure()
+    breaker.record_success(None)
+    assert breaker.state == "open"
+
+
+def test_neutral_answer_frees_the_probe_slot_without_closing():
+    clock, breaker = _half_open(threshold=3)
+    _, first = breaker.enter()
+    breaker.release(first)
+    assert breaker.state == "half-open"
+    _, second = breaker.enter()
+    assert second is not None and second != first  # never stuck: probes again
+    breaker.record_success(second)
+    assert breaker.state == "closed"
+
+
+def test_reply_keeps_the_failure_count():
+    breaker = CircuitBreaker(3, 60.0, clock=FakeClock())
+    guard = HostGuard(0.0, breaker_threshold=3, clock=FakeClock())
+    guard.register_down()
+    guard.register_down()
+    guard.register_reply()  # a 404: neither raises nor clears the count
+    assert guard.breaker.state == "closed"
+    guard.register_down()
+    assert guard.breaker.state == "open"
+    assert breaker.state == "closed"
+
+
+def test_guard_looks_at_the_breaker_again_after_sleeping():
+    clock = FakeClock()
+    guard = HostGuard(10.0, burst=1, breaker_threshold=1, clock=clock)
+    guard.acquire(HOST)  # takes the only token: the next caller must sleep
+    sent = []
+
+    def sleep_while_the_circuit_opens(seconds: float) -> None:
+        clock.sleep(seconds)
+        guard.register_down()  # another thread saw the host fall
+
+    guard._sleep = sleep_while_the_circuit_opens
+    guard.bucket._sleep = sleep_while_the_circuit_opens
+    with pytest.raises(CircuitOpenError):
+        guard.acquire(HOST)
+        sent.append("sent")
+    assert sent == []
+
+
+def test_guard_recheck_does_not_take_a_second_probe():
+    clock = FakeClock()
+    guard = HostGuard(
+        10.0, burst=1, breaker_threshold=1, breaker_cooldown=20.0, clock=clock
+    )
+    guard.acquire(HOST)
+
+    def sleep_past_the_cooldown(seconds: float) -> None:
+        guard.register_down()
+        clock.sleep(seconds + 30)  # the cooldown is over when it wakes up
+
+    guard.bucket._sleep = sleep_past_the_cooldown
+    with pytest.raises(CircuitOpenError):
+        guard.acquire(HOST)  # admitted while closed: not the probe
+    assert guard.breaker.state == "half-open"
+    assert guard.breaker.enter()[1] is not None  # the probe slot is still free
+
+
+def test_guard_probe_that_sleeps_keeps_its_probe():
+    clock = FakeClock()
+    guard = HostGuard(
+        100.0,
+        burst=1,
+        breaker_threshold=1,
+        breaker_cooldown=20.0,
+        clock=clock,
+        sleep=clock.sleep,
+    )
+    guard.acquire(HOST)
+    guard.register_down()
+    clock.now += 21
+    ticket = guard.acquire(HOST)  # the probe; the bucket made it sleep
+    assert ticket is not None
+    assert clock.slept  # it did sleep, and was not turned away afterwards
+    assert guard.breaker.enter()[0] > 0
+
+
+@pytest.mark.parametrize("raw", [float("inf"), float("nan")])
+def test_guard_429_ignores_a_non_finite_retry_after(raw):
+    clock = FakeClock()
+    guard = HostGuard(
+        0.0, backoff_base=5.0, retry_after_max=None, clock=clock, sleep=clock.sleep
+    )
+    assert guard.register_429(raw) == 5.0  # the base backoff, not for ever
+    guard.acquire(HOST)
+    assert clock.slept == [pytest.approx(5.0)]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"<html><head><title>Human verification</title></head></html>",
+        b"<html><body>Please solve the CAPTCHA to continue</body></html>",
+    ],
+)
+def test_human_verification_and_captcha_pages_are_block_pages(body):
+    assert looks_like_maintenance_html("text/html", body)
+    assert not looks_like_maintenance_html("text/html", b"<html>Bem-vindo</html>")
