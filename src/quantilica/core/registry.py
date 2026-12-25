@@ -86,6 +86,7 @@ DOCS_PASTAS: tuple[str, ...] = (
     "petroleo",
     "politica",
     "saude",
+    "telecomunicacoes",
     "tesouro",
     "trabalho",
     "transportes",

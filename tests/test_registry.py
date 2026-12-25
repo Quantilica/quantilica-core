@@ -327,6 +327,20 @@ def test_vocabulario_de_docs_pasta_sem_duplicatas():
     assert len(set(DOCS_PASTAS)) == len(DOCS_PASTAS) and "ibge" in DOCS_PASTAS
 
 
+def test_docs_pasta_telecomunicacoes_carrega_e_fora_do_vocabulario_continua_recusado(
+    tmp_path,
+):
+    assert "telecomunicacoes" in DOCS_PASTAS
+    reg = carrega_registro_ecossistema(
+        _escreve(tmp_path, '[anatel]\ndocs_pasta = "telecomunicacoes"\n')
+    )
+    assert reg["anatel"].docs_pasta == "telecomunicacoes"
+    with pytest.raises(RegistryError, match="fora do vocabulário.*telecomunicacoes"):
+        carrega_registro_ecossistema(
+            _escreve(tmp_path, '[anatel]\ndocs_pasta = "telecom"\n')
+        )
+
+
 def test_build_registry_junta_as_tres_camadas(tmp_path):
     eco = carrega_registro_ecossistema(_escreve(tmp_path, TOML_OK))
     infos = [_info("ibge-sidra", nome="IBGE SIDRA", aliases=("sidra",)), _info("anp")]
