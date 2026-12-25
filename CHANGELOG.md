@@ -5,9 +5,9 @@ Todas as mudanças notáveis deste projeto serão documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
-## [Não lançado]
+## [0.41.0] - 2026-12-25
 
-> **Quebra de contrato, pede a versão 0.41.0 (minor, não patch):** (1) `AsyncHttpClient(host_policies=..., min_interval=...)` com política não vazia ou `min_interval > 0` passa a levantar `ValueError` (antes aceitava e ignorava); (2) `request()` com `HostPolicy.deadline` estourado passa a levantar `DeadlineExceededError`, que **não** é repetida, no lugar de `TimeoutError`, que era repetida até esgotar `attempts` (quem capturava `TimeoutError` desse prazo precisa capturar `DeadlineExceededError`). Nenhum consumidor do ecossistema é afetado pelo (1) (nenhum passa política ao assíncrono). A versão do `pyproject.toml` não foi alterada.
+> **Quebra de contrato (versão minor, como pede o 0.x):** (1) `AsyncHttpClient(host_policies=..., min_interval=...)` com política não vazia ou `min_interval > 0` passa a levantar `ValueError` (antes aceitava e ignorava); (2) `request()` com `HostPolicy.deadline` estourado passa a levantar `DeadlineExceededError`, que **não** é repetida, no lugar de `TimeoutError`, que era repetida até esgotar `attempts` (quem capturava `TimeoutError` desse prazo precisa capturar `DeadlineExceededError`). Nenhum consumidor do ecossistema é afetado pelo (1) (nenhum passa política ao assíncrono).
 
 ### Adicionado
 
