@@ -202,3 +202,12 @@ def test_limits() -> None:
         Limits(batch_max_items=501)
     with pytest.raises(ValueError):
         Limits(lease_default_s=8000)
+
+
+@pytest.mark.parametrize(
+    "value", ["0001-01-01T00:00:00+05:00", "9999-12-31T23:00:00-05:00"]
+)
+def test_date_with_offset_past_the_limits_is_a_validation_error(value: str) -> None:
+    """Não é OverflowError (viraria 500): é erro de validação (422)."""
+    with pytest.raises(ValidationError, match="fora do intervalo"):
+        BatchItem.model_validate(_item(last_modified=value))

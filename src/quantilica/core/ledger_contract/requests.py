@@ -27,7 +27,10 @@ from quantilica.core.ledger_contract._text import check_json_text, versioned_pat
 def _com_fuso(value: dt.datetime) -> dt.datetime:
     if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
         raise ValueError("a data precisa de fuso (use Z ou um deslocamento)")
-    return value.astimezone(dt.UTC)
+    try:
+        return value.astimezone(dt.UTC)
+    except OverflowError:
+        raise ValueError("data fora do intervalo aceito") from None
 
 
 def _evento_plausivel(value: dt.datetime) -> dt.datetime:
