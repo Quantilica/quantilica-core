@@ -5,6 +5,12 @@ Todas as mudanças notáveis deste projeto serão documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [Não lançado]
+
+### Adicionado
+
+- **Submódulo `quantilica.core.ledger_contract` e extra opcional `ledger-contract`.** Fonte única dos modelos de pedido da API do ledger (`RunIn`, `RunClose`, `BatchItem`, `PlanItem`, `LookupIn`, `LeaseAcquire`, `LeaseRenew`, `ShaExclusionIn`, `PathExclusionIn`, `ExceptionIn`, `ExceptionImportIn`), com as mesmas validações do portal (fuso nas datas, janela da data de evento, par `verified`/`gdrive_path`, texto sem NUL, sem substituto UTF-16 isolado e JSON sem NaN/Infinity). Traz também `check_json_text`, `versioned_path`, `is_versioned` e `Limits`/`DEFAULT_LIMITS` (200 itens por lote, teto rígido de 500). O submódulo não é importado por `quantilica.core`: `limits` e as regras de texto funcionam sem `pydantic`; os modelos exigem o extra `ledger-contract` (`pydantic>=2.5`) e, sem ele, dão uma mensagem de instalação clara.
+
 ## [0.42.0] - 2026-12-25
 
 ### Adicionado
