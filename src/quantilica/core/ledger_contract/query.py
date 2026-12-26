@@ -10,7 +10,7 @@ configurado é problema do servidor, não do modelo.
 from __future__ import annotations
 
 import uuid
-from typing import Annotated, Literal
+from typing import Annotated
 
 from pydantic import (
     AfterValidator,
@@ -121,7 +121,9 @@ class LeaseReleaseQuery(_Query):
 
 
 class PlanAcrossQuery(_SourcesQuery):
-    sources: Annotated[str, Field(max_length=2000)] | None = None
+    sources: Annotated[str, Field(max_length=2000), AfterValidator(_sem_nul)] | None = (
+        None
+    )
 
     @field_validator("sources")
     @classmethod
@@ -140,12 +142,12 @@ class CurrentQuery(_Query):
     after: Annotated[str, Field(max_length=4096), AfterValidator(_sem_nul)] | None = (
         None
     )
-    view: Literal["current", "excluded"] = "current"
+    view: Annotated[str, Field(pattern="^(current|excluded)$")] = "current"
     manifest: bool = False
     signature: (
         Annotated[str, Field(max_length=128), AfterValidator(_sem_nul)] | None
     ) = None
-    with_: Literal["gdrive"] | None = Field(default=None, alias="with")
+    with_: Annotated[str | None, Field(pattern="^gdrive$", alias="with")] = None
 
 
 class SourceCurrentQuery(CurrentQuery):
@@ -155,7 +157,9 @@ class SourceCurrentQuery(CurrentQuery):
 class CurrentManyQuery(CurrentQuery, _SourcesQuery):
     """``GET current?sources=a,b``."""
 
-    sources: Annotated[str, Field(min_length=1, max_length=2000)]
+    sources: Annotated[
+        str, Field(min_length=1, max_length=2000), AfterValidator(_sem_nul)
+    ]
 
     @field_validator("sources")
     @classmethod
@@ -193,7 +197,7 @@ class OrphansQuery(_Query):
 
 
 class ExclusionsQuery(_Query):
-    kind: Literal["sha", "path"] | None = None
+    kind: Annotated[str, Field(pattern="^(sha|path)$")] | None = None
     limit: Annotated[int, Field(ge=1, le=1000)] = 200
     offset: Annotated[int, Field(ge=0, le=10**9)] = 0
 

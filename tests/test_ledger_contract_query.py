@@ -227,3 +227,22 @@ def test_erro_de_tamanho_tem_o_type_e_a_msg_do_fastapi() -> None:
 def test_nul_continua_recusado_depois_do_tamanho() -> None:
     with pytest.raises(ValidationError, match="NUL"):
         q.LeaseReleaseQuery.model_validate({"holder": "a\x00b"})
+
+
+def test_view_with_e_kind_recusam_com_o_tipo_de_erro_do_portal() -> None:
+    """O portal declara ``Query(pattern=...)``: o erro é ``string_pattern_mismatch``."""
+    for model, campo, valor in (
+        (q.CurrentQuery, "view", "x"),
+        (q.CurrentQuery, "with", "x"),
+        (q.ExclusionsQuery, "kind", "x"),
+    ):
+        with pytest.raises(ValidationError) as exc:
+            model.model_validate({campo: valor})
+        assert [e["type"] for e in exc.value.errors()] == ["string_pattern_mismatch"]
+
+
+def test_sources_recusa_nul() -> None:
+    with pytest.raises(ValidationError, match="NUL"):
+        q.CurrentManyQuery(sources="a\x00b")
+    with pytest.raises(ValidationError, match="NUL"):
+        q.PlanAcrossQuery(sources="a\x00b")
