@@ -51,6 +51,9 @@ def _sem_nul(value: str) -> str:
 
 
 #: Texto de caminho ou de query que vai ao banco: sem NUL (``sem_nul`` do portal).
+#: Com limite de tamanho, a restrição vem sobre ``str``, antes do validador
+#: (``Annotated[str, Field(...), AfterValidator(_sem_nul)]``): assim o erro de
+#: tamanho tem o ``type`` e o ``msg`` do FastAPI (``string_too_short``).
 Clean = Annotated[str, AfterValidator(_sem_nul)]
 
 
@@ -109,7 +112,9 @@ class LeaseListQuery(_Query):
 
 
 class LeaseReleaseQuery(_Query):
-    holder: Annotated[Clean, Field(min_length=1, max_length=256)]
+    holder: Annotated[
+        str, Field(min_length=1, max_length=256), AfterValidator(_sem_nul)
+    ]
 
 
 # --- plano e vigentes --------------------------------------------------------------
@@ -132,10 +137,14 @@ class CurrentQuery(_Query):
     """Parâmetros comuns das duas rotas de vigentes."""
 
     limit: Annotated[int, Field(ge=1, le=50000)] | None = None
-    after: Annotated[Clean, Field(max_length=4096)] | None = None
+    after: Annotated[str, Field(max_length=4096), AfterValidator(_sem_nul)] | None = (
+        None
+    )
     view: Literal["current", "excluded"] = "current"
     manifest: bool = False
-    signature: Annotated[Clean, Field(max_length=128)] | None = None
+    signature: (
+        Annotated[str, Field(max_length=128), AfterValidator(_sem_nul)] | None
+    ) = None
     with_: Literal["gdrive"] | None = Field(default=None, alias="with")
 
 
@@ -162,14 +171,20 @@ class CurrentManyQuery(CurrentQuery, _SourcesQuery):
 
 
 class LatestVersionQuery(_Query):
-    source_id: Annotated[Clean, Field(min_length=1, max_length=128)]
-    dataset_id: Annotated[Clean, Field(max_length=256)] = ""
+    source_id: Annotated[
+        str, Field(min_length=1, max_length=128), AfterValidator(_sem_nul)
+    ]
+    dataset_id: Annotated[str, Field(max_length=256), AfterValidator(_sem_nul)] = ""
     verified_only: bool = False
 
 
 class OrphansQuery(_Query):
-    source_id: Annotated[Clean, Field(max_length=128)] | None = None
-    after: Annotated[Clean, Field(max_length=4096)] | None = None
+    source_id: (
+        Annotated[str, Field(max_length=128), AfterValidator(_sem_nul)] | None
+    ) = None
+    after: Annotated[str, Field(max_length=4096), AfterValidator(_sem_nul)] | None = (
+        None
+    )
     limit: Annotated[int, Field(ge=1, le=50000)] | None = None
     manifest: bool = False
 
@@ -195,7 +210,9 @@ class ExclusionPathDeleteQuery(_Query):
 
 
 class ExceptionsQuery(_Query):
-    source_id: Annotated[Clean, Field(max_length=128)] | None = None
+    source_id: (
+        Annotated[str, Field(max_length=128), AfterValidator(_sem_nul)] | None
+    ) = None
     include_expired: bool = False
 
 

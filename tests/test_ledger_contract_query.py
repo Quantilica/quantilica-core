@@ -202,3 +202,28 @@ def test_limits_recusa_lote_acima_de_500() -> None:
         Limits(batch_max_items=501)
     with pytest.raises(ValueError):
         Limits(batch_max_items=0)
+
+
+def test_erro_de_tamanho_tem_o_type_e_a_msg_do_fastapi() -> None:
+    """O FastAPI aplica ``Query(min_length, max_length)`` sobre ``str`` puro."""
+    from typing import Annotated
+
+    from pydantic import BaseModel, Field
+
+    class Referencia(BaseModel):
+        holder: Annotated[str, Field(min_length=1, max_length=256)]
+
+    def achado(model: type[BaseModel], valor: str) -> list[tuple[str, str]]:
+        with pytest.raises(ValidationError) as info:
+            model.model_validate({"holder": valor})
+        return [(e["type"], e["msg"]) for e in info.value.errors()]
+
+    for valor in ("", "x" * 257):
+        esperado = achado(Referencia, valor)
+        assert esperado[0][0] in {"string_too_short", "string_too_long"}
+        assert achado(q.LeaseReleaseQuery, valor) == esperado
+
+
+def test_nul_continua_recusado_depois_do_tamanho() -> None:
+    with pytest.raises(ValidationError, match="NUL"):
+        q.LeaseReleaseQuery.model_validate({"holder": "a\x00b"})
