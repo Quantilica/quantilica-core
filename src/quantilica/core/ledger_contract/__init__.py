@@ -1,8 +1,9 @@
-"""Contrato do ledger: modelos de pedido, regras de texto e limites padrão.
+"""Contrato do ledger: pedidos, respostas, query, erros, regras de texto e limites.
 
 Importar este pacote não exige ``pydantic``. ``limits`` e ``_text`` funcionam sem ele;
-os nomes dos modelos (``requests``) são resolvidos sob demanda e só então o
-``pydantic`` é necessário (extra ``ledger-contract``).
+os nomes dos modelos (``requests``, ``responses``, ``problems``, ``query``) são
+resolvidos sob demanda e só então o ``pydantic`` é necessário (extra
+``ledger-contract``).
 """
 
 from __future__ import annotations
@@ -33,8 +34,85 @@ _REQUESTS = (
     "Text",
 )
 
+_PROBLEMS = (
+    "PROBLEM_MEDIA_TYPE",
+    "PROBLEM_TYPE_BASE",
+    "PROBLEM_TYPES",
+    "FieldError",
+    "ProblemDetails",
+    "QueryError",
+)
+
+_RESPONSES = (
+    "BatchCounts",
+    "BatchResponse",
+    "BatchResultItem",
+    "CurrentItem",
+    "CurrentManyResponse",
+    "CurrentMeta",
+    "CurrentOneResponse",
+    "DeletedException",
+    "DeletedPath",
+    "DeletedSha",
+    "ExceptionItem",
+    "ExceptionPutResponse",
+    "ExceptionsMeta",
+    "ExceptionsResponse",
+    "ExclusionItem",
+    "ExclusionsMeta",
+    "ExclusionsResponse",
+    "ImportedExceptions",
+    "LatestVersion",
+    "LatestVersionResponse",
+    "Lease",
+    "LeaseListResponse",
+    "LeaseReleased",
+    "LeaseResponse",
+    "LookupResponse",
+    "LookupUrlVersion",
+    "LookupVersion",
+    "OrphanPath",
+    "OrphansMeta",
+    "OrphansResponse",
+    "OrphanVersion",
+    "PlanAcrossResponse",
+    "PlanResponse",
+    "PlanResultItem",
+    "PutResponse",
+    "RunData",
+    "RunGetResponse",
+    "RunResponse",
+    "SourcePlanModel",
+    "SourcePlanResponse",
+)
+
+_QUERY = (
+    "CurrentManyQuery",
+    "CurrentQuery",
+    "ExceptionDeleteQuery",
+    "ExceptionsQuery",
+    "ExclusionPathDeleteQuery",
+    "ExclusionsQuery",
+    "LatestVersionQuery",
+    "LeaseListQuery",
+    "LeaseNamePath",
+    "LeaseReleaseQuery",
+    "OrphansQuery",
+    "PlanAcrossQuery",
+    "RunPath",
+    "ShaPath",
+    "SourceCurrentQuery",
+    "SourcePath",
+    "split_sources",
+)
+
 #: nome público -> módulo (relativo a este pacote) que o define.
-_LAZY: dict[str, str] = {name: "requests" for name in _REQUESTS}
+_LAZY: dict[str, str] = {
+    **{name: "requests" for name in _REQUESTS},
+    **{name: "problems" for name in _PROBLEMS},
+    **{name: "responses" for name in _RESPONSES},
+    **{name: "query" for name in _QUERY},
+}
 
 __all__ = [
     "DEFAULT_LIMITS",
