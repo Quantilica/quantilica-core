@@ -45,9 +45,12 @@ docs = [
 ]
 
 # `quantilica.core.ledger_contract`: modelos do contrato do ledger (pedido, resposta).
-# Piso do pydantic: primeira versão 2.x com os validadores usados (`AfterValidator`).
+# Piso do pydantic: primeira versão 2.x com os validadores usados (`AfterValidator`);
+# nos Pythons mais novos, a primeira que tem roda do `pydantic-core` para eles.
 ledger-contract = [
     "pydantic>=2.5",
+    "pydantic>=2.8; python_version >= '3.13'",
+    "pydantic>=2.12; python_version >= '3.14'",
 ]
 
 [project.urls]
@@ -58,6 +61,8 @@ Issues = "https://github.com/Quantilica/quantilica-core/issues"
 [dependency-groups]
 dev = [
     "pydantic>=2.5",
+    "pydantic>=2.8; python_version >= '3.13'",
+    "pydantic>=2.12; python_version >= '3.14'",
     "polars>=1.0",
     "pyarrow>=15.0.0",
     "pyarrow>=18.0.0; python_version >= '3.13'",
