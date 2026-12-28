@@ -50,7 +50,7 @@ def default_client(*, min_timeout: float | None = None) -> HttpClient:
     attempts = int(os.environ.get("QUANTILICA_HTTP_ATTEMPTS", "5"))
     timeout = float(os.environ.get("QUANTILICA_HTTP_TIMEOUT", "180.0"))
     if min_timeout is not None and "QUANTILICA_HTTP_TIMEOUT" not in os.environ:
-        timeout = max(timeout, min_timeout)
+        timeout = max(timeout, float(min_timeout))
     retry_base_delay = float(os.environ.get("QUANTILICA_HTTP_RETRY_DELAY", "2.0"))
     # Só repassado quando definido: preserva o default do core.
     extra: dict[str, Any] = {}
