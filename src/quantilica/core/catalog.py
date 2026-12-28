@@ -13,9 +13,10 @@ construtores de padrão repetido (:func:`static_dataset`, :func:`annual_datasets
         source: str = "pgfn"
         day: int | None = None
 
-Os construtores montam a entrada que ``entry_cls`` pede (a base, por padrão).
-Os campos que a subclasse acrescenta chegam por palavra-chave. O fetcher fixa a
-própria classe uma vez, com ``functools.partial``::
+Os construtores montam a entrada de ``entry_cls``, que é obrigatório: a base não
+tem ``source``, então só a subclasse do fetcher (ou ``source=`` por palavra-chave)
+monta uma entrada válida. Os campos que a subclasse acrescenta chegam por
+palavra-chave. O fetcher fixa a própria classe uma vez, com ``functools.partial``::
 
     annual_datasets = partial(catalog.annual_datasets, entry_cls=DatasetEntry)
 
@@ -31,7 +32,7 @@ from __future__ import annotations
 import datetime as dt
 from collections.abc import Container, Mapping, Sequence
 from dataclasses import asdict, dataclass
-from typing import Any, overload
+from typing import Any
 
 __all__ = [
     "DatasetEntry",
@@ -82,40 +83,16 @@ class GroupInfo[E: DatasetEntry]:
         }
 
 
-@overload
-def static_dataset(
-    group: str,
-    *,
-    id: str,
-    name: str,
-    url: str,
-    ext: str = ...,
-) -> DatasetEntry: ...
-
-
-@overload
 def static_dataset[E: DatasetEntry](
     group: str,
     *,
     id: str,
     name: str,
     url: str,
-    ext: str = ...,
+    ext: str = "csv",
     entry_cls: type[E],
     **fields: Any,
-) -> E: ...
-
-
-def static_dataset(
-    group: str,
-    *,
-    id: str,
-    name: str,
-    url: str,
-    ext: str = "csv",
-    entry_cls: type[Any] = DatasetEntry,
-    **fields: Any,
-) -> Any:
+) -> E:
     """Monta a entrada de um arquivo único (``base_id`` é o próprio ``id``)."""
     return entry_cls(
         id=id,
@@ -128,35 +105,7 @@ def static_dataset(
     )
 
 
-@overload
-def annual_datasets(
-    group: str,
-    *,
-    base_id: str,
-    name_template: str,
-    url_template: str,
-    start_year: int,
-    end_year: int | None = ...,
-    ext: str = ...,
-) -> list[DatasetEntry]: ...
-
-
-@overload
 def annual_datasets[E: DatasetEntry](
-    group: str,
-    *,
-    base_id: str,
-    name_template: str,
-    url_template: str,
-    start_year: int,
-    end_year: int | None = ...,
-    ext: str = ...,
-    entry_cls: type[E],
-    **fields: Any,
-) -> list[E]: ...
-
-
-def annual_datasets(
     group: str,
     *,
     base_id: str,
@@ -165,9 +114,9 @@ def annual_datasets(
     start_year: int,
     end_year: int | None = None,
     ext: str = "csv",
-    entry_cls: type[Any] = DatasetEntry,
+    entry_cls: type[E],
     **fields: Any,
-) -> list[Any]:
+) -> list[E]:
     """Monta uma entrada por ano, de ``start_year`` a ``end_year`` (inclusive).
 
     O ``id`` é ``{base_id}_{ano}``. ``name_template`` e ``url_template`` recebem
@@ -189,35 +138,7 @@ def annual_datasets(
     ]
 
 
-@overload
-def monthly_datasets(
-    group: str,
-    *,
-    base_id: str,
-    name_template: str,
-    url_template: str,
-    start_year: int,
-    end_year: int | None = ...,
-    ext: str = ...,
-) -> list[DatasetEntry]: ...
-
-
-@overload
 def monthly_datasets[E: DatasetEntry](
-    group: str,
-    *,
-    base_id: str,
-    name_template: str,
-    url_template: str,
-    start_year: int,
-    end_year: int | None = ...,
-    ext: str = ...,
-    entry_cls: type[E],
-    **fields: Any,
-) -> list[E]: ...
-
-
-def monthly_datasets(
     group: str,
     *,
     base_id: str,
@@ -226,9 +147,9 @@ def monthly_datasets(
     start_year: int,
     end_year: int | None = None,
     ext: str = "csv",
-    entry_cls: type[Any] = DatasetEntry,
+    entry_cls: type[E],
     **fields: Any,
-) -> list[Any]:
+) -> list[E]:
     """Monta uma entrada por mês, de ``start_year`` a ``end_year`` (inclusive).
 
     O ``id`` é ``{base_id}_{ano}_{mes:02d}``. ``name_template`` recebe ``{year}`` e

@@ -199,11 +199,30 @@ def test_grupo_dominante_igual_a_cópia_local() -> None:
         novo.name = "x"  # type: ignore[misc]
 
 
-def test_sem_entry_cls_o_source_é_obrigatório() -> None:
-    # A base não adivinha o ``source``: sem a subclasse do fetcher, falha alto.
+def test_entry_cls_é_obrigatório_nos_construtores() -> None:
+    # Sem a classe do fetcher a base não sabe o ``source``: o verificador de tipos
+    # recusa a chamada (ver ``test_catalog_tipos.py``) e a execução também.
+    kw = dict(name="n", url="u")
+    with pytest.raises(TypeError, match="entry_cls"):
+        catalog.static_dataset("g", id="x", **kw)  # type: ignore[call-arg]
+    with pytest.raises(TypeError, match="entry_cls"):
+        catalog.annual_datasets(  # type: ignore[call-arg]
+            "g", base_id="x", name_template="n", url_template="u", start_year=2020
+        )
+    with pytest.raises(TypeError, match="entry_cls"):
+        catalog.monthly_datasets(  # type: ignore[call-arg]
+            "g", base_id="x", name_template="n", url_template="u", start_year=2020
+        )
+
+
+def test_a_base_direta_precisa_do_source_por_palavra_chave() -> None:
     with pytest.raises(TypeError, match="source"):
-        catalog.static_dataset("g", id="x", name="n", url="u")
-    base = catalog.static_dataset("g", id="x", name="n", url="u", source="s")
+        catalog.static_dataset(
+            "g", id="x", name="n", url="u", entry_cls=catalog.DatasetEntry
+        )
+    base = catalog.static_dataset(
+        "g", id="x", name="n", url="u", entry_cls=catalog.DatasetEntry, source="s"
+    )
     assert type(base) is catalog.DatasetEntry
     assert base.source == "s"
 
