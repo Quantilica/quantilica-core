@@ -23,6 +23,13 @@ palavra-chave. O fetcher fixa a própria classe uma vez, com ``functools.partial
 A ordem dos campos da base e o ``to_dict`` são os da cópia que os fetchers
 mantinham, porque a ordem das chaves aparece no plano JSON do ``check``.
 
+Alcance: a base serve as cópias que têm ``base_id`` e os campos ``year``,
+``quarter``, ``month`` e ``slug`` nessa ordem (campos próprios entram no fim, por
+subclasse). Os fetchers cuja entrada não tem ``base_id`` (``anatel``, ``ans``,
+``ibge-microdados``, ``pncp``; em ``ans`` e ``pncp`` ainda há ``day`` antes de
+``slug``) e os que usam ``TypedDict`` ou outro formato seguem com a classe
+própria: adotar a base mudaria as chaves e a ordem do plano JSON deles.
+
 Não confundir com :class:`quantilica.core.registry.DatasetEntry`, que é a união
 dos campos do registro e segue como estava.
 """
