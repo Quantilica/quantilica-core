@@ -248,7 +248,8 @@ class FetcherInfo:
 class DatasetEntry:
     """Um arquivo/dataset a baixar (união dos campos usados pelos fetchers).
 
-    Para o catálogo de um fetcher, a base que se estende por subclasse é
+    Esta é a união de campos do registro, mantida como está para quem já a
+    importa. Para o catálogo de um fetcher, estenda por subclasse a base
     :class:`quantilica.core.catalog.DatasetEntry`.
     """
 
@@ -284,7 +285,11 @@ class DatasetEntry:
 
 @dataclass(frozen=True)
 class GroupInfo:
-    """Grupo lógico de entradas de dataset."""
+    """Grupo lógico de entradas de dataset.
+
+    Para o catálogo de um fetcher, use :class:`quantilica.core.catalog.GroupInfo`
+    (genérica no tipo da entrada); esta fica para quem já a importa.
+    """
 
     name: str
     entries: list[DatasetEntry] = field(default_factory=list)

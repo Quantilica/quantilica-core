@@ -31,7 +31,8 @@ subclasse). Os fetchers cuja entrada não tem ``base_id`` (``anatel``, ``ans``,
 própria: adotar a base mudaria as chaves e a ordem do plano JSON deles.
 
 Não confundir com :class:`quantilica.core.registry.DatasetEntry`, que é a união
-dos campos do registro e segue como estava.
+dos campos do registro e segue como estava: para o catálogo de um fetcher, use a
+deste módulo; a do registro só serve a quem já a importa.
 """
 
 from __future__ import annotations
