@@ -273,7 +273,7 @@ def test_decompress_archive_7z_uses_subprocess_fallback(tmp_path, monkeypatch):
 
     monkeypatch.setattr(files_mod.subprocess, "run", fake_run)
     out = decompress_archive(archive, output_dir=out_dir)
-    assert called["cmd"][0] == "7z"
+    assert called["cmd"][0] == (files_mod._find_7z() or "7z")
     assert str(archive) in called["cmd"]
     assert out == out_dir / "payload.csv"
 
@@ -291,6 +291,71 @@ def test_decompress_archive_7z_failure_raises_storage_error(tmp_path, monkeypatc
     monkeypatch.setattr(files_mod.subprocess, "run", fake_run)
     with pytest.raises(StorageError, match="7z failed to decompress"):
         decompress_archive(archive)
+
+
+def test_decompress_archive_usa_o_binario_7zz_quando_nao_ha_7z(tmp_path, monkeypatch):
+    """O binário vem de ``_find_7z`` (``7z``, ``7zz`` ou ``7za``), não fixo."""
+    import quantilica.core.files as files_mod
+
+    archive = tmp_path / "data.7z"
+    archive.write_bytes(b"7z fake bytes")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    called = {}
+
+    def fake_which(name):
+        return "/opt/sevenzip/7zz" if name == "7zz" else None
+
+    def fake_run(cmd, **kwargs):
+        called["cmd"] = cmd
+        called["stdin"] = kwargs.get("stdin")
+        (out_dir / "table.csv").write_bytes(b"a;b\n1;2\n")
+        return type("R", (), {"returncode": 0, "stderr": b""})()
+
+    monkeypatch.setattr(files_mod.shutil, "which", fake_which)
+    monkeypatch.setattr(files_mod.subprocess, "run", fake_run)
+    decompress_archive(archive, output_dir=out_dir)
+    assert called["cmd"][0] == "/opt/sevenzip/7zz"
+    assert called["stdin"] is files_mod.subprocess.DEVNULL
+
+
+def test_decompress_archive_rar_sem_codec_diz_o_que_falta(tmp_path, monkeypatch):
+    import quantilica.core.files as files_mod
+
+    archive = tmp_path / "data.rar"
+    archive.write_bytes(b"Rar!\x1a\x07\x01\x00")
+
+    def fake_run(cmd, **kwargs):
+        return type(
+            "R",
+            (),
+            {
+                "returncode": 2,
+                "stdout": b"ERROR: data.rar\nCannot open the file as archive\n",
+                "stderr": b"",
+            },
+        )()
+
+    monkeypatch.setattr(files_mod.subprocess, "run", fake_run)
+    with pytest.raises(StorageError, match="no RAR codec"):
+        decompress_archive(archive)
+
+
+def test_decompress_archive_7z_com_erro_comum_nao_cita_codec_rar(tmp_path, monkeypatch):
+    import quantilica.core.files as files_mod
+
+    archive = tmp_path / "data.7z"
+    archive.write_bytes(b"7z fake bytes")
+    monkeypatch.setattr(
+        files_mod.subprocess,
+        "run",
+        lambda *a, **k: type(
+            "R", (), {"returncode": 2, "stderr": b"Cannot open the file as archive"}
+        )(),
+    )
+    with pytest.raises(StorageError) as info:
+        decompress_archive(archive)
+    assert "RAR codec" not in str(info.value)
 
 
 def test_decompress_archive_missing_7z_binary_raises_clear_error(tmp_path, monkeypatch):

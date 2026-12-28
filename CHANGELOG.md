@@ -5,6 +5,18 @@ Todas as mudanças notáveis deste projeto serão documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [Não lançado]
+
+### Adicionado
+
+- **`.rar` entra na validação de payload.** `check_payload` passa a recusar um `.rar` que é página HTML (portal que responde 200 com "Request Rejected") ou que não começa pela assinatura RAR (`Rar!\x1a\x07`, RAR 4 e RAR 5); antes o sufixo não era conferido e o arquivo era promovido. A integridade do conteúdo não é testada (um 7-Zip sem codec RAR recusaria um RAR válido), só a assinatura. `ExpectedFormat` ganha `"rar"` e `expected_format_for_path("x.rar")` devolve `"rar"`, então quem passa o formato inferido do nome a `download_with_manifest(expected_format=...)` passa a ter o `.rar` conferido por `validate_payload_signature`.
+
+### Corrigido
+
+- **`check_payload` confere a assinatura de um `.7z` mesmo sem 7-Zip instalado.** Sem o binário a conferência era pulada por inteiro; agora um `.7z` que não começa por `7z\xbc\xaf\x27\x1c` é `CorruptPayloadError` (o teste `7z t` continua só quando há binário).
+- **`decompress_archive` usa o mesmo 7-Zip que `check_payload` encontra.** A extração chamava sempre `7z`; numa máquina que só tem `7zz` ou `7za` a validação achava o binário e a extração falhava com "binário 7z não instalado". Agora usa o primeiro de `7z`, `7zz` e `7za` no `PATH`, e o processo não herda o stdin.
+- **Mensagem de `.rar` que o 7-Zip não abre.** Se a extração de um `.rar` falha com "Cannot open the file as archive" (build do 7-Zip sem codec RAR), o erro passa a dizer que o codec pode estar faltando e sugere o 7-Zip com RAR ou converter o arquivo, em vez de só repetir a saída da ferramenta.
+
 ## [0.42.0] - 2026-12-25
 
 ### Adicionado

@@ -69,6 +69,58 @@ def test_7z_corrompido(tmp_path: Path) -> None:
         check_payload(src)
 
 
+RAR5_VAZIO = (
+    b"Rar!\x1a\x07\x01\x00\x33\x92\xb5\xe5\x0a\x01\x05\x06\x00\x05\x01\x01\x80\x80\x00"
+    b"\x1d\x77\x56\x51\x03\x05\x04\x00"
+)
+
+
+def test_pagina_html_salva_como_rar(tmp_path: Path) -> None:
+    src = tmp_path / "microdados_2025.rar"
+    src.write_text("<html><body>Request Rejected</body></html>")
+    with pytest.raises(CorruptPayloadError, match="HTML"):
+        check_payload(src)
+
+
+def test_rar_sem_assinatura(tmp_path: Path) -> None:
+    src = tmp_path / "microdados_2025.rar"
+    src.write_bytes(b"PK\x03\x04 isto e um zip, nao um rar")
+    with pytest.raises(CorruptPayloadError, match="RAR"):
+        check_payload(src)
+
+
+def test_rar_com_assinatura_passa_sem_7z(tmp_path: Path, monkeypatch) -> None:
+    import quantilica.core.files as files_mod
+
+    def sem_subprocesso(*a, **k):
+        raise AssertionError("a integridade do .rar não é testada com 7z")
+
+    monkeypatch.setattr(files_mod.subprocess, "run", sem_subprocesso)
+    for corpo in (RAR5_VAZIO, b"Rar!\x1a\x07\x00" + b"\x00" * 64):
+        src = tmp_path / "microdados.rar"
+        src.write_bytes(corpo)
+        check_payload(src)
+
+
+def test_7z_sem_assinatura_falha_mesmo_sem_binario(tmp_path: Path, monkeypatch) -> None:
+    import quantilica.core.files as files_mod
+
+    monkeypatch.setattr(files_mod, "_find_7z", lambda: None)
+    src = tmp_path / "caged.7z"
+    src.write_bytes(b"isto nao e um 7z" * 10)
+    with pytest.raises(CorruptPayloadError, match="7z"):
+        check_payload(src)
+
+
+def test_7z_com_assinatura_sem_binario_passa(tmp_path: Path, monkeypatch) -> None:
+    import quantilica.core.files as files_mod
+
+    monkeypatch.setattr(files_mod, "_find_7z", lambda: None)
+    src = tmp_path / "caged.7z"
+    src.write_bytes(b"7z\xbc\xaf\x27\x1c\x00\x04" + b"\x00" * 64)
+    check_payload(src)
+
+
 def test_write_stream_atomic_nao_publica_payload_invalido(tmp_path: Path) -> None:
     target = tmp_path / "taxas.csv"
     target.write_text("versão anterior")

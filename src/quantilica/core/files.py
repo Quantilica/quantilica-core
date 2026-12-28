@@ -215,6 +215,7 @@ _DATA_SUFFIXES = frozenset(
         ".txt",
         ".zip",
         ".7z",
+        ".rar",
         ".xls",
         ".xlsx",
         ".json",
@@ -224,11 +225,24 @@ _DATA_SUFFIXES = frozenset(
     }
 )
 _HTML_PREFIXES = (b"<!doctype html", b"<html")
+_SEVEN_ZIP_SIGNATURE = b"7z\xbc\xaf\x27\x1c"
+_RAR_SIGNATURE = b"Rar!\x1a\x07"  # RAR 1.5-4.x (...\x00) and RAR 5 (...\x01\x00)
 
 
 def _find_7z() -> str | None:
     """Return the path of an installed 7-Zip binary (``7z``, ``7zz`` or ``7za``)."""
     return shutil.which("7z") or shutil.which("7zz") or shutil.which("7za")
+
+
+def _check_signature(path: Path, signature: bytes, kind: str, label: str) -> None:
+    """Reject a file whose first bytes are not the ``kind`` archive signature."""
+    with open(path, "rb") as fh:
+        head = fh.read(len(signature))
+    if head != signature:
+        raise CorruptPayloadError(
+            f"{label}: assinatura {head!r} não confere com {kind} "
+            f"(esperado {signature!r})"
+        )
 
 
 def _zip_readable_methods() -> frozenset[int]:
@@ -320,9 +334,11 @@ def check_payload(
     error page; a ``.zip``/``.xlsx`` must pass ``testzip`` (an archive with a member
     in a method the stdlib cannot read, such as Deflate64, is tested by 7-Zip
     instead, or by index and readable-member CRC with a logged warning when no
-    7-Zip is installed); a ``.7z`` must pass
-    ``7z t`` (skipped when no 7z binary is installed); a ``.parquet`` must have
-    at least 12 bytes and begin/end with ``PAR1``.
+    7-Zip is installed); a ``.7z`` must start with the 7z signature and pass
+    ``7z t`` (the test is skipped when no 7z binary is installed); a ``.rar``
+    must start with the RAR signature (its integrity is not tested, because
+    7-Zip builds without the RAR codec cannot open a valid one); a ``.parquet``
+    must have at least 12 bytes and begin/end with ``PAR1``.
 
     If ``expect_header`` is provided, it receives the first non-empty line of the file.
     If ``allow_header_only`` is False, a text/CSV file containing only a header or empty
@@ -403,7 +419,13 @@ def check_payload(
 
     if suffix in (".zip", ".xlsx"):
         _check_zip(path, name or path.name)
+    elif suffix == ".rar":
+        # Integrity is not tested: the 7-Zip builds that lack the RAR codec
+        # would reject a valid archive. The signature and the HTML guard above
+        # still stop a portal's error page saved as data.
+        _check_signature(path, _RAR_SIGNATURE, "RAR", name or path.name)
     elif suffix == ".7z":
+        _check_signature(path, _SEVEN_ZIP_SIGNATURE, "7z", name or path.name)
         tool = _find_7z()
         if tool is None:
             return
@@ -681,6 +703,10 @@ def _is_within(base: Path, candidate: Path) -> bool:
 
 
 _EXTRACT_PREFIX = "quantilica_extract_"
+_NOT_AN_ARCHIVE = re.compile(
+    r"can ?not open the file as|can't open as archive|is not archive|unsupported",
+    re.IGNORECASE,
+)
 
 
 def _temp_extraction_dir(parent: Path | str | None = None) -> Path:
@@ -848,6 +874,9 @@ def _seven_zip_extract(archive: Path, dest: Path) -> tuple[list[Path], int]:
     ``dest`` before is left alone (it belongs to the caller) but is not
     returned. Every extracted file is checked to stay inside ``dest``.
 
+    The binary is the first of ``7z``, ``7zz`` and ``7za`` found in ``PATH``.
+    A ``.rar`` needs a 7-Zip build with the RAR codec.
+
     Args:
         archive: Path to the archive (``.7z``, ``.rar``, etc.).
         dest: Destination directory.
@@ -864,15 +893,26 @@ def _seven_zip_extract(archive: Path, dest: Path) -> tuple[list[Path], int]:
     resolved_dest = dest.resolve()
     before = {p for p in dest.rglob("*")}
     result = subprocess.run(
-        ["7z", "x", str(archive), f"-o{dest}", "-y"],
+        # With no binary found, "7z" lets the OS raise FileNotFoundError, which
+        # the caller turns into the "not installed" message.
+        [_find_7z() or "7z", "x", str(archive), f"-o{dest}", "-y"],
         check=False,
         capture_output=True,
+        stdin=subprocess.DEVNULL,
     )
     if result.returncode != 0:
         stderr = result.stderr.decode(errors="replace").strip()
-        raise StorageError(
-            f"7z failed to decompress {archive}: {stderr or 'unknown error'}"
-        )
+        stdout = (getattr(result, "stdout", None) or b"").decode(errors="replace")
+        detail = stderr or "unknown error"
+        if archive.suffix.lower() == ".rar" and _NOT_AN_ARCHIVE.search(
+            f"{stdout}\n{stderr}"
+        ):
+            detail += (
+                " (the installed 7-Zip may have no RAR codec: some distribution "
+                "builds lack it and the official 7-Zip for Windows has it; use "
+                "one with the codec or preconvert the archive to .zip/.tar.gz)"
+            )
+        raise StorageError(f"7z failed to decompress {archive}: {detail}")
     kept: list[Path] = []
     skipped = 0
     created_dirs: list[Path] = []

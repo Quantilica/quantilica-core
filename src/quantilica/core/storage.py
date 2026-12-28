@@ -603,6 +603,7 @@ ExpectedFormat = Literal[
     "zip",
     "xlsx",
     "7z",
+    "rar",
     "gz",
     "zst",
     "parquet",
@@ -725,6 +726,12 @@ def validate_payload_signature(
                 f"Assinatura inválida para '7z': obtido {header[:6]!r}"
             )
 
+    elif expected_format == "rar":
+        if not header.startswith(b"Rar!\x1a\x07"):
+            raise InvalidPayloadSignatureError(
+                f"Assinatura inválida para 'rar': obtido {header[:8]!r}"
+            )
+
     elif expected_format == "gz":
         if not header.startswith(b"\x1f\x8b"):
             raise InvalidPayloadSignatureError(
@@ -777,6 +784,7 @@ _EXPECTED_FORMAT_BY_SUFFIX: dict[str, ExpectedFormat] = {
     ".zip": "zip",
     ".xlsx": "xlsx",
     ".7z": "7z",
+    ".rar": "rar",
     ".gz": "gz",
     ".zst": "zst",
     ".parquet": "parquet",

@@ -19,6 +19,7 @@ def test_expected_format_for_path_recognizes_extensions():
     assert expected_format_for_path("dados_N1.ndjson") == "ndjson"
     assert expected_format_for_path("lote.jsonl") == "ndjson"
     assert expected_format_for_path("arquivo.7z") == "7z"
+    assert expected_format_for_path("microdados_pnd_2025@20261201.rar") == "rar"
     assert expected_format_for_path("arquivo.pdf") == "pdf"
     assert expected_format_for_path("microdado.dbc") == "dbc"
 
@@ -106,6 +107,14 @@ def test_validate_payload_signature_other_formats():
     validate_payload_signature(b"7z\xbc\xaf\x27\x1c\x00\x00", "7z")
     with pytest.raises(InvalidPayloadSignatureError, match="7z"):
         validate_payload_signature(b"BAD_7Z_SIG", "7z")
+
+    # rar (RAR 4 e RAR 5)
+    validate_payload_signature(b"Rar!\x1a\x07\x00\x00", "rar")
+    validate_payload_signature(b"Rar!\x1a\x07\x01\x00\x00", "rar")
+    with pytest.raises(InvalidPayloadSignatureError, match="rar"):
+        validate_payload_signature(b"PK\x03\x04 zip", "rar")
+    with pytest.raises(InvalidPayloadSignatureError, match="HTML"):
+        validate_payload_signature(b"<html>Request Rejected</html>", "rar")
 
     # gz
     validate_payload_signature(b"\x1f\x8b\x08\x00\x00", "gz")
