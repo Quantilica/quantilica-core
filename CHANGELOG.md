@@ -9,6 +9,9 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ### Adicionado
 
+- **`quantilica.core.catalog`: o catálogo que os fetchers copiavam.** `DatasetEntry` (base dataclass, `source` obrigatório; o fetcher a estende por subclasse para fixar o `source` e acrescentar campos), `GroupInfo` (genérico no tipo da entrada), `static_dataset`, `annual_datasets`, `monthly_datasets` e `expand_group(key, groups, aliases)`. A ordem dos campos e o `to_dict` são os da cópia local que os fetchers mantinham, então trocar a cópia pela importação não muda o plano JSON. Os construtores montam a classe de `entry_cls` (a base por padrão) e repassam à entrada os campos que a subclasse acrescenta; o fetcher fixa a sua classe com `functools.partial`. O `DatasetEntry` de `quantilica.core.registry` não muda.
+- **`quantilica.core.client.default_client(*, min_timeout=None)`:** o cliente HTTP padrão do ecossistema (cabeçalhos de navegador, cinco tentativas, verificação TLS e as variáveis `QUANTILICA_*`), antes só disponível no `quantilica-cli`. `min_timeout` é um piso do prazo para fontes lentas e só vale quando `QUANTILICA_HTTP_TIMEOUT` não está definida.
+
 - **`.rar` entra na validação de payload.** `check_payload` passa a recusar um `.rar` que é página HTML (portal que responde 200 com "Request Rejected") ou que não começa pela assinatura RAR (`Rar!\x1a\x07`, RAR 4 e RAR 5); antes o sufixo não era conferido e o arquivo era promovido. A integridade do conteúdo não é testada (um 7-Zip sem codec RAR recusaria um RAR válido), só a assinatura. `ExpectedFormat` ganha `"rar"` e `expected_format_for_path("x.rar")` devolve `"rar"`, então quem passa o formato inferido do nome a `download_with_manifest(expected_format=...)` passa a ter o `.rar` conferido por `validate_payload_signature`.
 
 ### Corrigido
