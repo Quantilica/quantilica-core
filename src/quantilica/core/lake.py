@@ -503,6 +503,12 @@ class LakeConverter(Protocol):
       base name, a list of non-tabular extensions), which can raise false
       positives.
 
+    Optional attribute, read with :func:`converter_contract_version` (never
+    require it):
+
+    - ``contract_version``: a positive ``int`` that goes up only when the
+      converter's output changes. Without it, the version is unknown.
+
     ``isinstance`` checks (the protocol is runtime-checkable) only verify that
     the members exist, not their signatures.
     """
@@ -534,6 +540,28 @@ def converter_inventory(converter: Any, input_dir: Path | str) -> list[Planned] 
         return None
     planned: Any = inventory(Path(input_dir))  # callable() narrows Any to object
     return list(planned)
+
+
+def converter_contract_version(converter: Any) -> int | None:
+    """Return the ``contract_version`` a converter declares, or ``None``.
+
+    ``contract_version`` is an optional attribute of :class:`LakeConverter`
+    (class, instance or module attribute), so a converter without it is not an
+    error: ``None`` means the version is unknown. A declared value must be a
+    plain ``int`` of at least 1; anything else (``0``, negatives, ``bool``,
+    ``float``, ``str``) raises ``ValueError`` naming the source, so a value that
+    could never compare equal is not stored.
+    """
+    version: Any = getattr(converter, "contract_version", None)
+    if version is None:
+        return None
+    if type(version) is not int or version < 1:
+        source = getattr(converter, "source_id", "?")
+        raise ValueError(
+            f"contract_version of converter {source!r} must be an int >= 1, "
+            f"got {version!r}"
+        )
+    return version
 
 
 def _version_stamp(name: str) -> str:
