@@ -373,6 +373,32 @@ def test_expand_group_desconhecido_levanta_value_error_com_a_mesma_mensagem() ->
     assert str(novo.value) == str(antigo.value) == "Grupo desconhecido: 'zzz'"
 
 
+# O ``GROUP_ALIASES`` do pgfn: cada apelido aponta para um grupo só, como ``str``.
+_GROUPS_PGFN = {"sida": {}, "previdenciario": {}, "fgts": {}}
+_GROUP_ALIASES_PGFN = {
+    "padrao": "sida",
+    "nao_previdenciario": "sida",
+    "dau": "sida",
+    "prev": "previdenciario",
+    "tributaria": "sida",
+}
+
+
+@pytest.mark.parametrize(
+    ("apelido", "esperado"),
+    [("padrao", ["sida"]), ("prev", ["previdenciario"]), ("dau", ["sida"])],
+)
+def test_expand_group_aceita_apelido_que_aponta_para_um_grupo_str(
+    apelido: str, esperado: list[str]
+) -> None:
+    assert catalog.expand_group(apelido, _GROUPS_PGFN, _GROUP_ALIASES_PGFN) == esperado
+
+
+def test_expand_group_apelido_str_para_destino_que_nao_e_grupo_devolve_vazio() -> None:
+    assert catalog.expand_group("x", _GROUPS_PGFN, {"x": "inexistente"}) == []
+    assert catalog.expand_group("sida", _GROUPS_PGFN, _GROUP_ALIASES_PGFN) == ["sida"]
+
+
 # --- O DatasetEntry do registro segue como era --------------------------------
 
 

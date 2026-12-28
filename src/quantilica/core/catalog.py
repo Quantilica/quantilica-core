@@ -175,14 +175,14 @@ def monthly_datasets[E: DatasetEntry](
 
 
 def expand_group(
-    key: str, groups: Container[str], aliases: Mapping[str, Sequence[str]]
+    key: str, groups: Container[str], aliases: Mapping[str, str | Sequence[str]]
 ) -> list[str]:
     """Expande um grupo ou apelido nos ids canônicos de grupo.
 
     Args:
         key: Id de grupo, apelido ou apelido de vários grupos.
         groups: Os ids canônicos de grupo do fetcher.
-        aliases: Apelido -> lista de ids canônicos.
+        aliases: Apelido -> lista de ids canônicos, ou um id só (``str``).
 
     Returns:
         ``[key]`` se for grupo; senão os destinos do apelido que são grupos, na
@@ -196,4 +196,6 @@ def expand_group(
     targets = aliases.get(key)
     if targets is None:
         raise ValueError(f"Grupo desconhecido: {key!r}")
+    if isinstance(targets, str):
+        targets = [targets]
     return [t for t in targets if t in groups]
