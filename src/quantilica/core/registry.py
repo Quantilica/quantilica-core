@@ -246,7 +246,11 @@ class FetcherInfo:
 
 @dataclass(frozen=True)
 class DatasetEntry:
-    """Um arquivo/dataset a baixar (união dos campos usados pelos fetchers)."""
+    """Um arquivo/dataset a baixar (união dos campos usados pelos fetchers).
+
+    Para o catálogo de um fetcher, a base que se estende por subclasse é
+    :class:`quantilica.core.catalog.DatasetEntry`.
+    """
 
     id: str
     base_id: str
