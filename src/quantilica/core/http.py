@@ -1679,11 +1679,15 @@ class HttpClient:
           kept and only completed and marked verified; if it is missing or
           describes other content it is rewritten, and the mtime only moves
           forward). Other content whose own ``Last-Modified`` (the manifest's
-          ``source_meta``, the mtime only when there is none) is NEWER than the
+          ``source_meta``; the mtime only when there is none and it falls on the
+          day of the name) is NEWER than the
           response's: an old edition served by a lagging mirror; nothing is
-          written, the top version is kept (logged) and returned, and the
+          written, the top version is kept (logged as a WARNING with both names,
+          dates and sizes) and returned, and the
           freshness check does not ask again for an edition older than the one on
-          disk. Otherwise the new edition goes to a sibling named with the time of
+          disk. This is the one case in which a real republication of an older
+          edition on the same day is not kept. Otherwise the new edition goes to a
+          sibling named with the time of
           the response's own ``Last-Modified`` (``@AAAAMMDDTHHMMSS``, see
           :func:`quantilica.core.lake.timed_version_path`), even when its content
           equals an earlier version of the day (the source went back to the
@@ -1694,12 +1698,15 @@ class HttpClient:
           and what to do; nothing is removed. This case is an error on purpose:
           there is no honest name for it;
         * an existing file is never overwritten with different content, except one
-          PROVEN corrupt: with ``expected_format``, one that fails the format
-          validation (a truncated ZIP); without it, one smaller than the
-          ``size_bytes`` its manifest records. A manifest that merely disagrees
-          with the data proves nothing. A file without a manifest is never
-          replaced. A manifest left without its file (sidecar-only retention) with
-          another ``sha256`` also holds the name;
+          PROVEN corrupt, and only the format validation (``expected_format``)
+          proves it (a truncated ZIP has no central directory). Without
+          ``expected_format`` nothing is proof and no file is replaced; a manifest
+          that merely disagrees with the data (another ``sha256``, a larger size)
+          proves nothing, and an I/O error while reading is raised, not taken as
+          corruption. A manifest left without its file (sidecar-only retention)
+          with another ``sha256`` also holds the name, and its own
+          ``Last-Modified`` counts when deciding that what arrived is an old
+          edition;
         * the file is put in place with ``os.link`` (fails if the destination
           exists), so two processes never overwrite each other: on
           ``FileExistsError`` the occupant is evaluated again; on a filesystem

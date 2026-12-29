@@ -24,9 +24,16 @@ Quem decide e como:
   tem de ser a que ela serve);
 * sem nenhuma data (GET, HEAD ou plano), procura o mesmo conteúdo entre as versões da
   família e, achando, não grava;
-* um arquivo só é substituído com PROVA de que está corrompido (menor que o
-  ``size_bytes`` do manifesto, ou, havendo ``expected_format``, falha na validação do
-  formato); um manifesto que não casa com o dado não prova nada.
+* um arquivo só é substituído com PROVA de que está corrompido: a validação do
+  ``expected_format`` falha (um ZIP truncado). Sem ``expected_format`` nada prova e o
+  arquivo nunca é substituído; um manifesto que não casa com o dado (ou diz um tamanho
+  maior) não prova nada, e erro de E/S na leitura sobe em vez de virar "corrompido";
+* versão só com o manifesto (dado apagado, manifesto mantido) conta para decidir se o
+  que chegou é uma edição velha (o ``Last-Modified`` vem do manifesto; o mtime só vale
+  se cai no dia do carimbo do nome);
+* o descarte de uma edição com data anterior à da mantida sai como AVISO (com os dois
+  nomes, datas e tamanhos). É o único caso em que uma republicação real da fonte, com
+  data para trás no mesmo dia, não é guardada.
 
 A troca para o nome final não sobrescreve: ``os.link`` do temporário falha se o
 destino já existe e, nesse caso, o ocupante é reavaliado (outro processo gravou ali
@@ -39,11 +46,12 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from .exceptions import StorageError
+from .exceptions import CorruptPayloadError, StorageError
 from .files import ensure_parent, sha256_file
 from .http_download import (
     DownloadParams,
@@ -60,6 +68,7 @@ from .storage import validate_payload_signature
 __all__ = [
     "day_versions",
     "family_of",
+    "manifest_only",
     "promote_stamped",
     "stale_head_top",
     "stale_top",
@@ -90,11 +99,7 @@ def promote_stamped(client: Any, p: DownloadParams, tx: _Transfer) -> Path | Non
     for _ in range(_MAX_ATTEMPTS):
         plan = _plan(client, p, tx)
         if plan.action == "stale":
-            client.logger.info(
-                f"{plan.path.name} is newer than what the source just sent "
-                f"({tx.outcome.get('last_modified')}); keeping it and discarding "
-                "the older edition"
-            )
+            client.logger.warning(_stale_message(plan.path, p, tx))
             return plan.path
         if plan.action == "keep":
             _keep_existing(client, p, plan.path, tx.outcome, repair=plan.repair)
@@ -111,6 +116,25 @@ def promote_stamped(client: Any, p: DownloadParams, tx: _Transfer) -> Path | Non
     )
 
 
+def _stale_message(kept: Path, p: DownloadParams, tx: _Transfer) -> str:
+    """O aviso do descarte de uma edição com data anterior à da mantida."""
+    modified = stored_modified(kept)
+    try:
+        kept_size = f"{kept.stat().st_size} bytes"
+    except OSError:
+        manifest = read_manifest_sidecar(kept)
+        kept_size = f"{manifest.size_bytes} bytes" if manifest else "size unknown"
+    return (
+        f"Discarding the edition just downloaded ({tx.downloaded} bytes, "
+        f"Last-Modified {tx.outcome.get('last_modified') or 'unknown'}): "
+        f"{kept.name} ({kept_size}, Last-Modified "
+        f"{modified.isoformat() if modified else 'unknown'}) is newer. If the "
+        "source really republished an older edition, it is not kept (the one "
+        "case in which a republication dated earlier on the same day is lost); "
+        "check the source"
+    )
+
+
 def stale_head_top(p: DownloadParams, head_modified: dt.datetime) -> Path | None:
     """A versão mais alta do dia, se o HEAD diz uma data anterior à dela.
 
@@ -124,16 +148,18 @@ def stale_head_top(p: DownloadParams, head_modified: dt.datetime) -> Path | None
 def stale_top(wanted: Path, remote_modified: dt.datetime) -> Path | None:
     """A versão mais alta do dia de ``wanted``, se é mais nova que ``remote_modified``.
 
-    Usada pelo teste de frescor do core e pelo ``check`` do SDK. Um arquivo que não tem
-    o tamanho que o manifesto registra está truncado e não conta (baixa de novo).
+    Usada pelo teste de frescor do core e pelo ``check`` do SDK. Conta também a versão
+    que só tem o manifesto (o dado foi apagado e o manifesto mantido: o
+    ``Last-Modified`` vem dele). Um arquivo que não tem o tamanho que o manifesto
+    registra está truncado e não conta (baixa de novo).
     """
-    versions = day_versions(wanted, family_of(wanted))
+    versions = day_versions(wanted, family_of(wanted) + manifest_only(wanted))
     if not versions:
         return None
     top = versions[-1]
     manifest = read_manifest_sidecar(top)
     try:
-        if manifest is not None and manifest.size_bytes:
+        if top.is_file() and manifest is not None and manifest.size_bytes:
             if top.stat().st_size != manifest.size_bytes:
                 return None
     except OSError:
@@ -215,6 +241,17 @@ def _plan(client: Any, p: DownloadParams, tx: _Transfer) -> _Plan:
     sibling = timed_version_path(wanted, moment)
 
     in_day = day_versions(wanted, family)
+    ghosts = day_versions(wanted, manifest_only(wanted))
+    if known is not None and ghosts:
+        # Versão só com o manifesto (dado apagado): a data dela também diz se o que
+        # chegou é uma edição velha.
+        highest = sorted(
+            [*in_day, *ghosts], key=lambda f: (_version_stamp(f.name), f.name)
+        )[-1]
+        if highest in ghosts:
+            modified = stored_modified(highest)
+            if modified is not None and known < modified:
+                return _Plan(highest, "stale")
     if not in_day:
         if _sidecar_holds_other(wanted, sha):
             return _free_or_fail(sibling, p, sha, wanted, wanted)
@@ -339,29 +376,45 @@ def _inspect(path: Path, sha: str, p: DownloadParams) -> tuple[str, str]:
 def _provably_corrupt(path: Path, p: DownloadParams) -> bool:
     """Há prova de que o arquivo está corrompido ou truncado?
 
-    Com ``expected_format``: a validação do formato falha (um ZIP truncado não tem o
-    diretório central). Sem ele: o arquivo é menor que o ``size_bytes`` do manifesto.
-    Um manifesto que apenas não casa com o dado (``sha256`` de outra edição) não prova
-    nada.
+    Só a validação do formato (``expected_format``) prova: um ZIP truncado não tem o
+    diretório central. Sem ``expected_format`` nada prova, e o arquivo nunca é
+    substituído; o tamanho que o manifesto registra não vale, porque o manifesto pode
+    ser de outra edição. Erro de E/S na leitura não é prova de nada e sobe.
     """
-    if p.expected_format is not None:
-        try:
-            validate_payload_signature(path, p.expected_format)
-        except Exception:
-            return True
+    if p.expected_format is None:
         return False
-    manifest = read_manifest_sidecar(path)
-    size = manifest.size_bytes if manifest is not None else 0
     try:
-        return bool(size) and path.stat().st_size < size
-    except OSError:
-        return False
+        validate_payload_signature(path, p.expected_format)
+    except (CorruptPayloadError, zipfile.BadZipFile):
+        return True
+    return False
 
 
 def _manifest_differs(path: Path, actual: str) -> bool:
     """O manifesto falta ou guarda o ``sha256`` de outro conteúdo?"""
     manifest = read_manifest_sidecar(path)
     return manifest is None or (manifest.sha256 or "").lower() != actual
+
+
+def manifest_only(path: Path) -> list[Path]:
+    """As versões da chave de ``path`` que só têm o manifesto (o dado foi apagado)."""
+    key, suffix = file_key(path), path.suffix.lower()
+    try:
+        entries = list(path.parent.iterdir())
+    except OSError:
+        return []
+    found = []
+    for f in entries:
+        if f.name.startswith(".") or not f.name.endswith(".manifest.json"):
+            continue
+        data = f.with_name(f.name.removesuffix(".manifest.json"))
+        if (
+            data.suffix.lower() == suffix
+            and file_key(data) == key
+            and not data.exists()
+        ):
+            found.append(data)
+    return found
 
 
 def day_versions(wanted: Path, family: list[Path]) -> list[Path]:
@@ -379,10 +432,12 @@ def day_versions(wanted: Path, family: list[Path]) -> list[Path]:
 
 
 def stored_modified(path: Path, actual: str | None = None) -> dt.datetime | None:
-    """O ``Last-Modified`` de origem da versão: o do manifesto, senão o mtime.
+    """O ``Last-Modified`` de origem da versão: o do manifesto, senão o mtime do dia.
 
     Com ``actual`` (o ``sha256`` do dado), o manifesto só vale se descreve esse dado;
     sem ele (a checagem de frescor não lê o arquivo), vale o que o manifesto disser.
+    O mtime só vale se cai no dia do carimbo do nome: um arquivo tocado depois (cópia,
+    restauração) tem o mtime de outro dia e não diz nada da edição.
     """
     manifest = read_manifest_sidecar(path)
     if manifest is not None and (
@@ -393,6 +448,10 @@ def stored_modified(path: Path, actual: str | None = None) -> dt.datetime | None
         if parsed is not None:
             return parsed
     try:
-        return dt.datetime.fromtimestamp(path.stat().st_mtime, tz=dt.UTC)
+        mtime = dt.datetime.fromtimestamp(path.stat().st_mtime, tz=dt.UTC)
     except OSError:
         return None
+    day = _version_stamp(path.name)[:8]
+    if day and f"{mtime:%Y%m%d}" != day:
+        return None
+    return mtime

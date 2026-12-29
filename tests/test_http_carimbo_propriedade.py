@@ -21,6 +21,7 @@ from __future__ import annotations
 import datetime as dt
 import email.utils
 import hashlib
+import json
 import os
 import random
 import re
@@ -94,6 +95,25 @@ class Mundo:
         self.ordem = 0
         self.victims: set[str] = set()
         self.ultima: tuple[Noite, bool] | None = None
+        self.lm_manifesto: dict[str, dt.datetime | None] = {}
+        """O ``Last-Modified`` que o manifesto de cada versão (ou fantasma) registra."""
+        self.reparados: set[str] = set()
+        self.fantasmas: set[str] = set()
+        """Versões cujo dado foi apagado e cujo manifesto ficou."""
+
+    def lm_do_topo(self, dia: dt.datetime) -> dt.datetime | None:
+        """O ``Last-Modified`` do manifesto da versão mais alta do dia."""
+        nomes = [
+            n
+            for n in [*self.estado(), *self.fantasmas]
+            if n.split("@")[1][:8] == f"{dia:%Y%m%d}"
+        ]
+        if not nomes:
+            return None
+        topo = list(select_current(nomes))[0]
+        if topo in self.victims:
+            return None
+        return self.lm_manifesto.get(topo)
 
     # -- a fonte ------------------------------------------------------------
     def novo_corpo(self) -> bytes:
@@ -107,6 +127,7 @@ class Mundo:
         atual = self.historia[-1] if self.historia else None
         escolhas = ["novo", "novo", "novo_mesmo_dia", "parado", "defasado", "sem_lm"]
         escolhas += ["head_defasado", "mesmo_lm", "sem_data", "volta", "volta"]
+        escolhas += ["get_defasado", "get_defasado"]
         escolha = r.choice(escolhas) if atual is not None else "novo"
         if escolha in ("novo", "novo_mesmo_dia") or atual is None:
             salto = (
@@ -130,6 +151,11 @@ class Mundo:
         if escolha == "head_defasado":
             velha = r.choice(self.historia)
             return Noite(corpo, velha[0], quando, escolha)
+        if escolha == "get_defasado":
+            # o HEAD já vê a edição nova; o GET cai numa réplica que serve uma velha
+            velha = r.choice(self.historia)
+            novo = quando + dt.timedelta(seconds=r.randint(1, 3600 * 8))
+            return Noite(velha[1], novo, velha[0], escolha)
         if escolha == "volta":
             # a fonte volta a uma edição anterior, com a data nova
             velha = r.choice(self.historia)[1]
@@ -206,6 +232,18 @@ def conferir(
     erro_m1: bool,
 ) -> None:
     depois = mundo.estado()
+    # o conteúdo que a fonte entregou e ficou (ou já estava) no caminho devolvido tem
+    # de ter o manifesto certo: um manifesto divergente é refeito
+    if (
+        caminho is not None
+        and gets > 0
+        and caminho.name in depois
+        and depois[caminho.name] == sha(noite.corpo)
+    ):
+        manifesto = read_manifest_sidecar(caminho)
+        assert manifesto is not None and manifesto.sha256 == depois[caminho.name], (
+            f"{noite.rotulo}: manifesto de {caminho.name} não foi refeito"
+        )
     # 1. nada que estava gravado mudou ou sumiu
     for nome, digest in antes.items():
         assert depois.get(nome) == digest, f"{noite.rotulo}: {nome} mudou ou sumiu"
@@ -243,11 +281,14 @@ def registrar(
     for nome in novos:
         if depois[nome] == sha(noite.corpo):
             mundo.vigentes.append((conhecida, mundo.ordem, depois[nome], nome))
+            mundo.lm_manifesto[nome] = noite.get
     if (
         caminho is not None
         and not novos
         and depois.get(caminho.name) == sha(noite.corpo)
     ):
+        if caminho.name in mundo.reparados:
+            mundo.lm_manifesto[caminho.name] = noite.get
         # mesmo conteúdo reconfirmado: a data nova vale para ele
         mundo.vigentes = [
             (max(lm, conhecida), mundo.ordem, h, n)
@@ -277,8 +318,24 @@ def test_sequencias_aleatorias_com_o_carimbo_ligado(
             vitima = rng.choice(mundo.dados())
             vitima.unlink()  # o dado some, o manifesto fica (retenção só do sidecar)
             mundo.vigentes = [e for e in mundo.vigentes if e[3] != vitima.name]
+            mundo.fantasmas.add(vitima.name)
+        if mundo.dados() and rng.random() < 0.08:
+            # o manifesto de um dado íntegro passa a descrever outra edição
+            alvo_div = rng.choice(mundo.dados())
+            if alvo_div.name not in mundo.victims and read_manifest_sidecar(alvo_div):
+                sidecar = alvo_div.with_name(f"{alvo_div.name}.manifest.json")
+                corpo = json.loads(sidecar.read_text())
+                corpo["sha256"] = "f" * 64
+                sidecar.write_text(json.dumps(corpo))
+                mundo.victims.add(alvo_div.name)
+                mundo.reparados.add(alvo_div.name)
         noite = mundo.sortear()
         antes = mundo.estado()
+        dia_stale = None
+        if noite.get is not None:
+            topo_lm = mundo.lm_do_topo(noite.get)
+            if topo_lm is not None and noite.get < topo_lm:
+                dia_stale = noite.get
         queda = rng.random() < 0.08
         caminho, gets, m1 = mundo.rodar(noite, queda=queda)
         if queda:
@@ -287,6 +344,13 @@ def test_sequencias_aleatorias_com_o_carimbo_ligado(
                 if manifesto is None or manifesto.sha256 != sha(arquivo.read_bytes()):
                     mundo.victims.add(arquivo.name)
         conferir(mundo, antes, noite, caminho, gets, m1)
+        if dia_stale is not None and not queda:
+            # uma edição mais velha que a versão mais alta do dia não cria arquivo
+            dia = f"{dia_stale:%Y%m%d}"
+            criados = [n for n in mundo.estado() if n not in antes]
+            assert not [n for n in criados if n.split("@")[1][:8] == dia], (
+                f"semente {semente}: {noite.rotulo} gravou uma edição velha {criados}"
+            )
         registrar(mundo, antes, noite, caminho, gets)
         # 3. a vigente é a de Last-Modified mais novo recebido e guardado
         esperado = vigente_esperado(mundo)
@@ -302,7 +366,7 @@ def test_sequencias_aleatorias_com_o_carimbo_ligado(
             not queda
             and not m1
             and caminho is not None
-            and noite.rotulo not in ("sem_data", "head_defasado")
+            and noite.rotulo not in ("sem_data", "head_defasado", "get_defasado")
         )
         if ok_idle:
             _, gets2, _ = mundo.rodar(noite)

@@ -731,8 +731,10 @@ def _stale_head(
 
     top = stale_head_top(p, modified)
     if top is not None:
-        client.logger.debug(
-            f"Source is behind: {top.name} is newer than the freshness HEAD"
+        client.logger.warning(
+            f"Source is behind: {top.name} is newer than the freshness HEAD "
+            f"(Last-Modified {head.headers.get('Last-Modified')}); not downloading. If "
+            "the source really republished an older edition, it is not kept"
         )
     return top
 

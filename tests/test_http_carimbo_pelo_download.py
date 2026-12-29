@@ -350,22 +350,19 @@ def test_o_irmao_com_hora_ja_com_o_mesmo_conteudo_e_reaproveitado(
 # --------------------------------------------------------------------------
 
 
-def test_existente_que_nao_confere_com_o_proprio_manifesto_e_substituido(
+def test_sem_expected_format_o_tamanho_do_manifesto_nao_prova_corrupcao(
     tmp_path: Path,
 ) -> None:
+    """Sem a validação do formato nada prova que o arquivo esteja corrompido."""
     alvo = gravar(tmp_path, "inf_diario_fi_2026-11@20261222.csv", EDICAO_NOVA)
-    alvo.write_bytes(EDICAO_NOVA[:5])  # cópia truncada: o manifesto ainda diz o todo
+    alvo.write_bytes(EDICAO_NOVA[:5])  # menor que o size_bytes do manifesto
     fonte = Fonte(EDICAO_NOVA, head=DEPOIS, get=DEPOIS)
 
-    assert baixar(fonte, alvo) == alvo
+    resultado = baixar(fonte, alvo)
 
-    assert alvo.read_bytes() == EDICAO_NOVA
-    manifesto = read_manifest_sidecar(alvo)
-    assert manifesto is not None and manifesto.sha256 == sha(EDICAO_NOVA)
-    assert sorted(p.name for p in tmp_path.iterdir()) == [
-        alvo.name,
-        f"{alvo.name}.manifest.json",
-    ]
+    assert alvo.read_bytes() == EDICAO_NOVA[:5]  # nunca substituído
+    assert resultado.name == "inf_diario_fi_2026-11@20261222T035448.csv"
+    assert resultado.read_bytes() == EDICAO_NOVA
 
 
 def test_existente_sem_manifesto_e_diferente_nunca_e_sobrescrito(
