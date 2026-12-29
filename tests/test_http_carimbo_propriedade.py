@@ -229,7 +229,7 @@ def conferir(
     noite: Noite,
     caminho: Path | None,
     gets: int,
-    erro_m1: bool,
+    sem_nome_livre: bool,
 ) -> None:
     depois = mundo.estado()
     # o conteúdo que a fonte entregou e ficou (ou já estava) no caminho devolvido tem
@@ -337,13 +337,13 @@ def test_sequencias_aleatorias_com_o_carimbo_ligado(
             if topo_lm is not None and noite.get < topo_lm:
                 dia_stale = noite.get
         queda = rng.random() < 0.08
-        caminho, gets, m1 = mundo.rodar(noite, queda=queda)
+        caminho, gets, sem_nome_livre = mundo.rodar(noite, queda=queda)
         if queda:
             for arquivo in mundo.dados():
                 manifesto = read_manifest_sidecar(arquivo)
                 if manifesto is None or manifesto.sha256 != sha(arquivo.read_bytes()):
                     mundo.victims.add(arquivo.name)
-        conferir(mundo, antes, noite, caminho, gets, m1)
+        conferir(mundo, antes, noite, caminho, gets, sem_nome_livre)
         if dia_stale is not None and not queda:
             # uma edição mais velha que a versão mais alta do dia não cria arquivo
             dia = f"{dia_stale:%Y%m%d}"
@@ -364,7 +364,7 @@ def test_sequencias_aleatorias_com_o_carimbo_ligado(
         # 4. fonte parada por duas noites: zero GET na segunda
         ok_idle = (
             not queda
-            and not m1
+            and not sem_nome_livre
             and caminho is not None
             and noite.rotulo not in ("sem_data", "head_defasado", "get_defasado")
         )
