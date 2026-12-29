@@ -308,8 +308,15 @@ def test_mesmo_conteudo_sem_manifesto_grava_o_manifesto(tmp_path: Path) -> None:
 def test_nome_e_nome_com_hora_ocupados_por_outro_conteudo_falha_sem_apagar(
     tmp_path: Path,
 ) -> None:
-    a = gravar(tmp_path, "inf_diario_fi_2026-11@20261222.csv", b"a;b\n9;9\n")
-    b = gravar(tmp_path, "inf_diario_fi_2026-11@20261222T035448.csv", b"a;b\n8;8\n")
+    a = gravar(
+        tmp_path, "inf_diario_fi_2026-11@20261222.csv", b"a;b\n9;9\n", mtime=DEPOIS
+    )
+    b = gravar(
+        tmp_path,
+        "inf_diario_fi_2026-11@20261222T035448.csv",
+        b"a;b\n8;8\n",
+        mtime=DEPOIS,
+    )
     antes = retrato(a, b)
     fonte = Fonte(EDICAO_NOVA, head=DEPOIS, get=DEPOIS)
 
@@ -368,6 +375,7 @@ def test_existente_sem_manifesto_e_diferente_nunca_e_sobrescrito(
         tmp_path,
         "inf_diario_fi_2026-11@20261222.csv",
         EDICAO_ANTIGA,
+        mtime=DEPOIS,
         manifesto=False,
     )
     fonte = Fonte(EDICAO_NOVA, head=DEPOIS, get=DEPOIS)

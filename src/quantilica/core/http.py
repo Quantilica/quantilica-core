@@ -1667,28 +1667,52 @@ class HttpClient:
         the temporary file and before it is moved into place:
 
         * the destination is recomputed from the response (no ``Last-Modified``
-          in the response: ``target_path`` stays; the callable's directory must
-          be on the same filesystem as ``target_path``);
-        * if the destination already holds the same content (same ``sha256``),
-          nothing is rewritten: it behaves as "already exists" (the existing
-          manifest is kept, only completed and marked verified, as in the CAS
-          case) and that path is returned;
-        * if it holds different content, the new edition goes to a sibling named
-          with the time of the response's own ``Last-Modified``
-          (``@AAAAMMDDTHHMMSS``, see
-          :func:`quantilica.core.lake.timed_version_path`; ``Date`` or the local
-          clock when the response has no ``Last-Modified``); if that name also
-          holds other content, :class:`StorageError` is raised and nothing is
-          removed. An existing file is never overwritten with different content,
-          with one exception: a file that does not match its own manifest
-          (its ``sha256`` differs from the one the sidecar records: a truncated
-          or corrupted copy) is replaced, as it always was. A file without a
-          manifest cannot be proven corrupt and is never overwritten;
-        * the manifest (``path``, ``sha256``, ``source_meta``) describes the
-          file at its final name, and the final path is returned;
+          in the response: ``target_path`` stays, and the time that names a
+          sibling comes from the freshness HEAD, then from a ``"header"`` date the
+          caller gave as ``source_modified``; with no date at all, an existing
+          version of the same file with the same content is returned and nothing
+          is written). The callable's directory must be on the same filesystem
+          as ``target_path``;
+        * the *top* version of the day (the one ``select_current`` would pick; no
+          time counts as midnight) decides. Same content: nothing is rewritten, it
+          behaves as "already exists" and that path is returned (its manifest is
+          kept and only completed and marked verified; if it is missing or
+          describes other content it is rewritten, and the mtime only moves
+          forward). Other content whose own ``Last-Modified`` (the manifest's
+          ``source_meta``, the mtime only when there is none) is NEWER than the
+          response's: an old edition served by a lagging mirror; nothing is
+          written, the top version is kept (logged) and returned, and the
+          freshness check does not ask again for an edition older than the one on
+          disk. Otherwise the new edition goes to a sibling named with the time of
+          the response's own ``Last-Modified`` (``@AAAAMMDDTHHMMSS``, see
+          :func:`quantilica.core.lake.timed_version_path`), even when its content
+          equals an earlier version of the day (the source went back to the
+          previous edition with a new date, and the current version must be the
+          one it serves);
+        * if the sibling also holds other content (a third content with the same
+          ``Last-Modified``), :class:`StorageError` is raised naming both files
+          and what to do; nothing is removed. This case is an error on purpose:
+          there is no honest name for it;
+        * an existing file is never overwritten with different content, except one
+          PROVEN corrupt: with ``expected_format``, one that fails the format
+          validation (a truncated ZIP); without it, one smaller than the
+          ``size_bytes`` its manifest records. A manifest that merely disagrees
+          with the data proves nothing. A file without a manifest is never
+          replaced. A manifest left without its file (sidecar-only retention) with
+          another ``sha256`` also holds the name;
+        * the file is put in place with ``os.link`` (fails if the destination
+          exists), so two processes never overwrite each other: on
+          ``FileExistsError`` the occupant is evaluated again; on a filesystem
+          without hard links it falls back to ``os.replace`` after checking that
+          the destination does not exist, which leaves a short race window;
+        * the manifest (``path``, ``sha256``, ``source_meta``) describes the file
+          at its final name, and the final path is returned. A crash between the
+          data and the manifest leaves the data without it (or with the previous
+          one) until a later download of that day rewrites it;
         * the freshness check also looks at the name the HEAD's
-          ``Last-Modified`` gives and at its time-stamped sibling, so the
-          edition already downloaded is not downloaded again.
+          ``Last-Modified`` gives, at its time-stamped sibling and at the top
+          version of the day, so the edition already downloaded is not
+          downloaded again.
 
         ``deduplicate_by_sha256`` applies to the final name. Resume, ``skip``
         (fresh), ``expected_format`` and the size checks work as without it.
