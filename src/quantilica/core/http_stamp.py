@@ -1,4 +1,4 @@
-"""Promoção do download com o carimbo pelo arquivo baixado.
+"""Troca do download para o nome final, com o carimbo pelo arquivo baixado.
 
 Só roda com ``target_for_last_modified`` (ver
 :meth:`quantilica.core.http.HttpClient.download_with_manifest`): decide, depois que o
@@ -83,7 +83,7 @@ class _Plan:
 
 
 def promote_stamped(client: Any, p: DownloadParams, tx: _Transfer) -> Path | None:
-    """Promove o temporário (ou o descarta); o caminho mantido, ``None`` se gravou.
+    """Põe o temporário no nome final (ou o descarta); o caminho mantido, ou ``None``.
 
     Quando grava, ``tx.final`` é o nome final e o temporário já foi consumido.
     """
