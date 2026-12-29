@@ -19,6 +19,7 @@ Layout::
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import re
@@ -182,6 +183,29 @@ def _strip_raw_suffixes(name: str) -> str:
         else:
             break
     return name
+
+
+def timed_version_path(path: Path, modified: dt.datetime) -> Path:
+    """Return the sibling of ``path`` stamped with the time of ``modified``.
+
+    The raw file name ends in ``@AAAAMMDD`` (or ``@AAAAMMDDTHHMMSS``) before its
+    extension; the sibling carries ``@AAAAMMDDTHHMMSS`` of ``modified`` (taken as
+    UTC when naive, converted to UTC when aware) in its place:
+    ``x@20261222.zip`` and ``2026-12-22T03:54:48Z`` give
+    ``x@20261222T035448.zip``. A name with no stamp receives one at the end of
+    the key, before the extension. The directory is kept. This is the name a
+    second edition of the same day goes to, next to the first one, so that
+    :func:`select_current` (which reads the stamp, date-only meaning midnight)
+    picks the later edition.
+    """
+    moment = modified.replace(tzinfo=dt.UTC) if modified.tzinfo is None else modified
+    stamp = f"@{moment.astimezone(dt.UTC):%Y%m%dT%H%M%S}"
+    name = path.name
+    base = _strip_raw_suffixes(name)
+    tail = name[len(base) :]
+    match = _VERSION_STAMP.search(base)
+    stem = base[: match.start()] if match is not None else base
+    return path.with_name(f"{stem}{stamp}{tail}")
 
 
 def composite_file_key(path_or_name: str | PurePath, member: str | None = None) -> str:

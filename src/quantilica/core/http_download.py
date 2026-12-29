@@ -24,7 +24,13 @@ from typing import Any, NoReturn, Protocol
 import httpx2
 
 from .exceptions import DeadlineExceededError, FetchError, StorageError
-from .files import DEFAULT_MIN_FREE_MARGIN, check_free_space, check_payload
+from .files import (
+    DEFAULT_MIN_FREE_MARGIN,
+    check_free_space,
+    check_payload,
+    ensure_parent,
+    sha256_file,
+)
 from .http import (
     DEFAULT_RETRY_EXCEPTIONS,
     RETRY_STATUS_CODES,
@@ -51,8 +57,10 @@ from .http import (
     _write_manifest,
 )
 from .logging import log_step
+from .manifests import manifest_sidecar_path, read_manifest_sidecar
 from .ratelimit import CircuitOpenError
 from .retry import RetryError, _check_retry_after, exponential_delay
+from .sidecar import parse_remote_datetime
 from .storage import ExpectedFormat, validate_payload_signature
 
 __all__ = ["DownloadParams", "aread_chunks", "read_chunks", "run_download"]
@@ -90,6 +98,7 @@ class DownloadParams:
     source_modified: dt.datetime | None
     modified_source: str | None
     expected_size: int | None
+    target_for_last_modified: Callable[[dt.datetime], Path] | None = None
 
 
 class _Next(enum.Enum):
@@ -137,6 +146,8 @@ class _Transfer:
     restarted: bool = False
     expected_len: int = 0
     implied: tuple[int, str] | None = None
+    final: Path | None = None
+    """Where the file was kept, when that is not ``DownloadParams.target``."""
 
     def discard_partial(self) -> None:
         """Esquece os bytes já recebidos: o próximo GET começa do zero."""
@@ -179,8 +190,9 @@ def run_download(client: HttpClient, p: DownloadParams) -> Path:
                 with contextlib.suppress(OSError):
                     temp_path.unlink()
 
-        _publish(p, tx.outcome)
-        return p.target
+        final = tx.final or p.target
+        _publish(p, tx.outcome, final)
+        return final
 
 
 def _download_and_promote(
@@ -194,10 +206,18 @@ def _download_and_promote(
     tx.outcome["sha256"] = tx.digest.hexdigest()
     tx.outcome["size_bytes"] = tx.downloaded
     _verify_payload(p, tx.temp_path, size_verified=tx.size_verified)
-    kept = _keep_identical_version(client, p, tx.temp_path, tx.outcome)
+    target = p.target
+    if p.target_for_last_modified is not None:
+        target, exists = _stamp_from_response(client, p, tx)
+        if exists:
+            _keep_existing(client, p, target, tx.outcome)
+            return target
+        tx.final = target
+    kept = _keep_identical_version(client, p, tx.temp_path, tx.outcome, target)
     if kept is not None:
         return kept
-    tx.temp_path.replace(p.target)
+    ensure_parent(target)
+    tx.temp_path.replace(target)
     return None
 
 
@@ -686,14 +706,47 @@ def _fresh_target(
     client: _Client, p: DownloadParams, head: httpx2.Response
 ) -> Path | None:
     """O alvo, se o HEAD mostra que está atualizado (e não há ``force``)."""
-    target = p.target
     if p.force:
         return None
-    up_to_date, ephemeral = _head_fresh(
-        head, target, check_size=p.check_size, expected_size=p.expected_size
-    )
-    if not up_to_date:
-        return None
+    for target in _fresh_candidates(p, head):
+        up_to_date, ephemeral = _head_fresh(
+            head, target, check_size=p.check_size, expected_size=p.expected_size
+        )
+        if up_to_date:
+            return _confirm_fresh(client, p, head, target, ephemeral=ephemeral)
+    return None
+
+
+def _fresh_candidates(p: DownloadParams, head: httpx2.Response) -> list[Path]:
+    """Onde procurar a versão em dia: só o alvo, ou os nomes pela data do HEAD.
+
+    Com ``target_for_last_modified`` e um ``Last-Modified`` no HEAD, o nome pela
+    data que o servidor diz agora, o irmão com hora (onde vai a segunda edição do
+    mesmo dia) e, por último, o alvo pedido (que pode ter sido calculado com uma
+    consulta mais antiga). Sem a opção, só o alvo.
+    """
+    candidates = [p.target]
+    if p.target_for_last_modified is None:
+        return candidates
+    from .lake import timed_version_path
+
+    modified = parse_remote_datetime(head.headers.get("Last-Modified"))
+    if modified is None:
+        return candidates
+    wanted = p.target_for_last_modified(modified)
+    found = [wanted, timed_version_path(wanted, modified), p.target]
+    return list(dict.fromkeys(found))
+
+
+def _confirm_fresh(
+    client: _Client,
+    p: DownloadParams,
+    head: httpx2.Response,
+    target: Path,
+    *,
+    ephemeral: bool,
+) -> Path:
+    """O alvo em dia: registra e completa o sidecar com o que o HEAD ensinou."""
     if ephemeral:
         client.logger.debug(
             f"File (ephemeral) is up to date via manifest: {target.name}"
@@ -725,11 +778,104 @@ def _verify_payload(p: DownloadParams, temp_path: Path, *, size_verified: bool) 
         validate_payload_signature(temp_path, p.expected_format)
 
 
+def _response_modified(outcome: Mapping[str, Any]) -> dt.datetime | None:
+    """O ``Last-Modified`` da resposta do GET como ``datetime`` com fuso, ou ``None``.
+
+    Mantém o fuso em que o servidor escreveu a data (``GMT``, em toda data HTTP
+    válida), para que ``.date()`` dê o mesmo dia que quem lê o cabeçalho cru.
+    """
+    return parse_remote_datetime(outcome.get("last_modified"))
+
+
+def _stamp_from_response(
+    client: HttpClient, p: DownloadParams, tx: _Transfer
+) -> tuple[Path, bool]:
+    """O destino final pela data do arquivo baixado e se ele já guarda este conteúdo.
+
+    Só roda com ``target_for_last_modified``, depois do corpo baixado e validado
+    no temporário. Sem ``Last-Modified`` na resposta o destino pedido vale.
+    Devolve ``(destino, existe)``: com ``existe`` o
+    arquivo do destino já tem exatamente este conteúdo e não se regrava nada.
+    O nome irmão, sem ``Last-Modified``, leva a hora do ``Date`` da resposta (ou
+    a do relógio local).
+
+    Nunca sobrescreve um bruto com conteúdo diferente: se o destino calculado
+    está ocupado por outro conteúdo, o arquivo vai para o irmão com o carimbo de
+    hora do próprio ``Last-Modified`` (``@AAAAMMDDTHHMMSS``); se esse também está
+    ocupado por outro conteúdo, levanta :class:`StorageError`, sem apagar nada.
+    Um destino ocupado por um arquivo que não confere com o próprio manifesto
+    (cópia truncada ou corrompida) não conta como ocupado e é substituído.
+    """
+    from .lake import timed_version_path
+
+    assert p.target_for_last_modified is not None
+    modified = _response_modified(tx.outcome)
+    wanted = p.target
+    if modified is not None:
+        wanted = p.target_for_last_modified(modified)
+    # A sibling needs a time to be named by: the file's own, else the server's
+    # clock (``Date``), else ours.
+    moment = (
+        modified
+        or parse_remote_datetime(tx.outcome.get("date"))
+        or dt.datetime.now(dt.UTC)
+    )
+    if wanted != p.target:
+        client.logger.debug(
+            f"Stamping {p.target.name} as {wanted.name} "
+            f"(Last-Modified of the downloaded file)"
+        )
+    candidates = [wanted]
+    sibling = timed_version_path(wanted, moment)
+    if sibling != wanted:
+        candidates.append(sibling)
+    for candidate in candidates:
+        verdict = _occupant(candidate, tx.outcome["sha256"])
+        if verdict == "same":
+            return candidate, True
+        if verdict == "free":
+            if candidate is not wanted:
+                client.logger.info(
+                    f"{wanted.name} already holds other content; "
+                    f"keeping the new edition as {candidate.name}"
+                )
+            return candidate, False
+    raise StorageError(
+        f"Cannot keep the new edition of {wanted.name}: it and "
+        f"{candidates[-1].name} already hold other content; nothing was changed"
+    )
+
+
+def _occupant(path: Path, sha256: str) -> str:
+    """O que ocupa ``path`` diante de um conteúdo de ``sha256``.
+
+    ``"free"``: pode gravar (não existe, ou existe e não confere com o próprio
+    manifesto, caso em que é cópia truncada ou corrompida e se substitui);
+    ``"same"``: já guarda este conteúdo; ``"other"``: guarda conteúdo diferente
+    e confere com o manifesto (ou não há manifesto para dizer o contrário), e
+    portanto nunca se sobrescreve. Sem o arquivo, o manifesto que sobrou
+    (retenção só do sidecar) com outro ``sha256`` também ocupa o nome.
+    """
+    manifest = read_manifest_sidecar(path)
+    recorded = (manifest.sha256 or "").lower() if manifest is not None else ""
+    if not path.is_file():
+        if manifest_sidecar_path(path).exists() and recorded not in ("", sha256):
+            return "other"
+        return "free"
+    actual = sha256_file(path).lower()
+    if actual == sha256:
+        return "same"
+    if recorded and recorded != actual:
+        return "free"
+    return "other"
+
+
 def _keep_identical_version(
     client: HttpClient,
     p: DownloadParams,
     temp_path: Path,
     outcome: Mapping[str, Any],
+    target: Path,
 ) -> Path | None:
     """Deduplicação por sha256: a versão vigente com o mesmo conteúdo, ou ``None``.
 
@@ -740,17 +886,39 @@ def _keep_identical_version(
     """
     if not p.deduplicate_by_sha256:
         return None
-    existing = _find_existing_by_sha256(p.target, outcome["sha256"], client.logger)
+    existing = _find_existing_by_sha256(target, outcome["sha256"], client.logger)
     if existing is None:
         return None
     client.logger.debug(
         f"CAS-by-SHA256 deduplication: returning existing "
-        f"{existing.name} instead of creating new {p.target.name}"
+        f"{existing.name} instead of creating new {target.name}"
     )
     # Clean up temp file
     with contextlib.suppress(OSError):
         temp_path.unlink()
-    # Sync mtime and return existing (already has manifest)
+    _confirm_kept(client, p, existing, outcome)
+    return existing
+
+
+def _keep_existing(
+    client: HttpClient, p: DownloadParams, existing: Path, outcome: Mapping[str, Any]
+) -> None:
+    """O destino já guarda este conteúdo: não regrava o dado, só o confirma.
+
+    O manifesto que existe é preservado (só se completa o que faltava e se
+    registra ``verified_at``); sem manifesto, grava o que descreve o arquivo.
+    """
+    if not manifest_sidecar_path(existing).exists():
+        _publish(p, outcome, existing)
+        return
+    _confirm_kept(client, p, existing, outcome)
+
+
+def _confirm_kept(
+    client: HttpClient, p: DownloadParams, existing: Path, outcome: Mapping[str, Any]
+) -> None:
+    """A versão mantida vale: mtime, sidecar completado e ``verified_at``."""
+    # Sync mtime (the kept version already has its manifest)
     _sync_mtime_from_last_modified(existing, outcome.get("last_modified"))
     _enrich_sidecar_from_outcome(
         existing,
@@ -767,7 +935,6 @@ def _keep_identical_version(
         outcome.get("final_url", p.url),
         client.logger,
     )
-    return existing
 
 
 def _find_existing_by_sha256(
@@ -838,9 +1005,14 @@ def _find_existing_by_sha256(
     return None
 
 
-def _publish(p: DownloadParams, outcome: Mapping[str, Any]) -> None:
-    """Depois da promoção: mtime pelo ``Last-Modified`` e o sidecar do download."""
-    target = p.target
+def _publish(
+    p: DownloadParams, outcome: Mapping[str, Any], target: Path | None = None
+) -> None:
+    """Depois da promoção: mtime pelo ``Last-Modified`` e o sidecar do download.
+
+    ``target`` é onde o arquivo ficou (o do pedido, se omitido).
+    """
+    target = target or p.target
     _sync_mtime_from_last_modified(target, outcome.get("last_modified"))
     # ``head`` may be unbound when the freshness check failed with
     # a FetchError (e.g. HEAD 404/5xx) — always read headers captured

@@ -1575,6 +1575,7 @@ class HttpClient:
         source_modified: dt.datetime | None = None,
         modified_source: str | None = None,
         expected_size: int | None = None,
+        target_for_last_modified: Callable[[dt.datetime], Path] | None = None,
     ) -> Path:
         """Stream a URL to disk with freshness check, atomic write, and manifest.
 
@@ -1654,6 +1655,46 @@ class HttpClient:
         is recorded with it, and may be given without a date to state why
         there is none (e.g. ``"coleta"``).
 
+        **Stamping by the downloaded file (``target_for_last_modified``).** The
+        stamp of a raw name (``@AAAAMMDD``) is meant to be the modification date
+        of the file that was downloaded, but a caller that built ``target_path``
+        from an earlier query (a HEAD) names the file after the edition it saw
+        then; a source that rewrites the file in between gets the new content
+        under the old name (and, if that name existed, over the old edition).
+        With ``target_for_last_modified`` (a callable that receives the
+        ``Last-Modified`` of the GET response, as an aware ``datetime``, and
+        returns the final path), after the body is downloaded and validated in
+        the temporary file and before it is moved into place:
+
+        * the destination is recomputed from the response (no ``Last-Modified``
+          in the response: ``target_path`` stays; the callable's directory must
+          be on the same filesystem as ``target_path``);
+        * if the destination already holds the same content (same ``sha256``),
+          nothing is rewritten: it behaves as "already exists" (the existing
+          manifest is kept, only completed and marked verified, as in the CAS
+          case) and that path is returned;
+        * if it holds different content, the new edition goes to a sibling named
+          with the time of the response's own ``Last-Modified``
+          (``@AAAAMMDDTHHMMSS``, see
+          :func:`quantilica.core.lake.timed_version_path`; ``Date`` or the local
+          clock when the response has no ``Last-Modified``); if that name also
+          holds other content, :class:`StorageError` is raised and nothing is
+          removed. An existing file is never overwritten with different content,
+          with one exception: a file that does not match its own manifest
+          (its ``sha256`` differs from the one the sidecar records: a truncated
+          or corrupted copy) is replaced, as it always was. A file without a
+          manifest cannot be proven corrupt and is never overwritten;
+        * the manifest (``path``, ``sha256``, ``source_meta``) describes the
+          file at its final name, and the final path is returned;
+        * the freshness check also looks at the name the HEAD's
+          ``Last-Modified`` gives and at its time-stamped sibling, so the
+          edition already downloaded is not downloaded again.
+
+        ``deduplicate_by_sha256`` applies to the final name. Resume, ``skip``
+        (fresh), ``expected_format`` and the size checks work as without it.
+        Without the callable (the default) nothing changes. The asynchronous
+        client does not take it.
+
         Args:
             url: The URL to download.
             target_path: The local path to save the file.
@@ -1681,6 +1722,10 @@ class HttpClient:
                 is taken as UTC), used only when the server sends no
                 ``Last-Modified``.
             modified_source: Provenance of ``source_modified``.
+            target_for_last_modified: Recomputes the destination from the
+                ``Last-Modified`` of the GET response and turns on the rule
+                "never overwrite different content" (see above). ``None``
+                (default) keeps the previous behavior.
             expected_size: The size in bytes the caller knows the resource has
                 (e.g. the ``size`` a catalog lists), for servers that state no
                 size in the response (chunked, no ``Content-Length``). Used
@@ -1741,6 +1786,7 @@ class HttpClient:
                 source_modified=source_modified,
                 modified_source=modified_source,
                 expected_size=expected_size,
+                target_for_last_modified=target_for_last_modified,
             ),
         )
 
