@@ -22,7 +22,6 @@ import datetime as dt
 import email.utils
 import hashlib
 import json
-import os
 import random
 import re
 from pathlib import Path
@@ -387,7 +386,6 @@ def test_a_propriedade_nao_e_vazia(tmp_path: Path) -> None:
         mundo.rodar(noite)
     nomes = list(mundo.estado())
     assert any("T" in n.split("@")[1] for n in nomes)
-    os.sync()
 
 
 # --------------------------------------------------------------------------
