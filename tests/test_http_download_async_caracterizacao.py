@@ -102,6 +102,7 @@ def test_o_assincrono_so_nao_tem_os_argumentos_documentados() -> None:
         "deduplicate_by_sha256",
         "expect_header",
         "max_bytes",
+        "target_for_last_modified",
     }
     assert assincronos - sincronos == set()
 

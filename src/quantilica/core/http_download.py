@@ -24,7 +24,12 @@ from typing import Any, NoReturn, Protocol
 import httpx2
 
 from .exceptions import DeadlineExceededError, FetchError, StorageError
-from .files import DEFAULT_MIN_FREE_MARGIN, check_free_space, check_payload
+from .files import (
+    DEFAULT_MIN_FREE_MARGIN,
+    check_free_space,
+    check_payload,
+    sha256_file,
+)
 from .http import (
     DEFAULT_RETRY_EXCEPTIONS,
     RETRY_STATUS_CODES,
@@ -53,6 +58,7 @@ from .http import (
 from .logging import log_step
 from .ratelimit import CircuitOpenError
 from .retry import RetryError, _check_retry_after, exponential_delay
+from .sidecar import parse_remote_datetime
 from .storage import ExpectedFormat, validate_payload_signature
 
 __all__ = ["DownloadParams", "aread_chunks", "read_chunks", "run_download"]
@@ -90,6 +96,7 @@ class DownloadParams:
     source_modified: dt.datetime | None
     modified_source: str | None
     expected_size: int | None
+    target_for_last_modified: Callable[[dt.datetime], Path] | None = None
 
 
 class _Next(enum.Enum):
@@ -137,6 +144,8 @@ class _Transfer:
     restarted: bool = False
     expected_len: int = 0
     implied: tuple[int, str] | None = None
+    final: Path | None = None
+    """Where the file was kept, when that is not ``DownloadParams.target``."""
 
     def discard_partial(self) -> None:
         """Esquece os bytes já recebidos: o próximo GET começa do zero."""
@@ -155,7 +164,8 @@ def run_download(client: HttpClient, p: DownloadParams) -> Path:
         target=p.target.name,
         expected_exceptions=(HttpStatusError,),
     ):
-        fresh = _skip_if_fresh(client, p)
+        head_seen: dict[str, str | None] = {}
+        fresh = _skip_if_fresh(client, p, head_seen)
         if fresh is not None:
             return fresh
 
@@ -170,6 +180,7 @@ def run_download(client: HttpClient, p: DownloadParams) -> Path:
             start_monotonic=start_monotonic,
             call=_LogicalCall(client._clock()),
         )
+        tx.outcome["head_last_modified"] = head_seen.get("last_modified")
         try:
             kept = _download_and_promote(client, p, tx)
             if kept is not None:
@@ -179,8 +190,9 @@ def run_download(client: HttpClient, p: DownloadParams) -> Path:
                 with contextlib.suppress(OSError):
                     temp_path.unlink()
 
-        _publish(p, tx.outcome)
-        return p.target
+        final = tx.final or p.target
+        _publish(p, tx.outcome, final)
+        return final
 
 
 def _download_and_promote(
@@ -194,10 +206,15 @@ def _download_and_promote(
     tx.outcome["sha256"] = tx.digest.hexdigest()
     tx.outcome["size_bytes"] = tx.downloaded
     _verify_payload(p, tx.temp_path, size_verified=tx.size_verified)
-    kept = _keep_identical_version(client, p, tx.temp_path, tx.outcome)
+    if p.target_for_last_modified is not None:
+        from .http_stamp import promote_stamped
+
+        return promote_stamped(client, p, tx)
+    target = p.target
+    kept = _keep_identical_version(client, p, tx.temp_path, tx.outcome, target)
     if kept is not None:
         return kept
-    tx.temp_path.replace(p.target)
+    tx.temp_path.replace(target)
     return None
 
 
@@ -613,7 +630,11 @@ def _check_implied_size(client: _Client, p: DownloadParams, tx: _Transfer) -> No
         tx.size_verified = False
 
 
-def _skip_if_fresh(client: HttpClient, p: DownloadParams) -> Path | None:
+def _skip_if_fresh(
+    client: HttpClient,
+    p: DownloadParams,
+    head_seen: dict[str, str | None] | None = None,
+) -> Path | None:
     """O alvo, se o arquivo (ou só o sidecar) já está atualizado; senão ``None``.
 
     Um HEAD que falha (erro definitivo, ou erro transitório depois de esgotadas as
@@ -628,6 +649,8 @@ def _skip_if_fresh(client: HttpClient, p: DownloadParams) -> Path | None:
     except (FetchError, RetryError) as exc:
         _on_head_failure(client, p, exc)
         return None
+    if head_seen is not None:
+        head_seen["last_modified"] = head.headers.get("Last-Modified")
     return _fresh_target(client, p, head)
 
 
@@ -686,14 +709,70 @@ def _fresh_target(
     client: _Client, p: DownloadParams, head: httpx2.Response
 ) -> Path | None:
     """O alvo, se o HEAD mostra que está atualizado (e não há ``force``)."""
-    target = p.target
     if p.force:
         return None
-    up_to_date, ephemeral = _head_fresh(
-        head, target, check_size=p.check_size, expected_size=p.expected_size
-    )
-    if not up_to_date:
+    for target in _fresh_candidates(p, head):
+        up_to_date, ephemeral = _head_fresh(
+            head, target, check_size=p.check_size, expected_size=p.expected_size
+        )
+        if up_to_date:
+            return _confirm_fresh(client, p, head, target, ephemeral=ephemeral)
+    return _stale_head(client, p, head)
+
+
+def _stale_head(
+    client: _Client, p: DownloadParams, head: httpx2.Response
+) -> Path | None:
+    """Com o carimbo pelo download: o HEAD fala de uma edição mais velha que a local."""
+    modified = parse_remote_datetime(head.headers.get("Last-Modified"))
+    if p.target_for_last_modified is None or modified is None:
         return None
+    from .http_stamp import stale_head_top
+
+    top = stale_head_top(p, modified)
+    if top is not None:
+        client.logger.warning(
+            f"Source is behind: {top.name} is newer than the freshness HEAD "
+            f"(Last-Modified {head.headers.get('Last-Modified')}); not downloading. If "
+            "the source really republished an older edition, it is not kept"
+        )
+    return top
+
+
+def _fresh_candidates(p: DownloadParams, head: httpx2.Response) -> list[Path]:
+    """Onde procurar a versão em dia: só o alvo, ou os nomes pela data do HEAD.
+
+    Com ``target_for_last_modified`` e um ``Last-Modified`` no HEAD, o nome pela
+    data que o servidor diz agora, o irmão com hora (onde vai a segunda edição do
+    mesmo dia), a versão mais alta do dia e, por último, o alvo pedido (que pode ter
+    sido calculado com uma consulta mais antiga). Sem a opção, só o alvo.
+    """
+    candidates = [p.target]
+    if p.target_for_last_modified is None:
+        return candidates
+    from .lake import timed_version_path
+
+    modified = parse_remote_datetime(head.headers.get("Last-Modified"))
+    if modified is None:
+        return candidates
+    from .http_stamp import day_versions, family_of
+
+    wanted = p.target_for_last_modified(modified)
+    versions = day_versions(wanted, family_of(wanted))
+    found = [wanted, timed_version_path(wanted, modified)]
+    found += versions[-1:] + [p.target]
+    return list(dict.fromkeys(found))
+
+
+def _confirm_fresh(
+    client: _Client,
+    p: DownloadParams,
+    head: httpx2.Response,
+    target: Path,
+    *,
+    ephemeral: bool,
+) -> Path:
+    """O alvo em dia: registra e completa o sidecar com o que o HEAD ensinou."""
     if ephemeral:
         client.logger.debug(
             f"File (ephemeral) is up to date via manifest: {target.name}"
@@ -730,6 +809,7 @@ def _keep_identical_version(
     p: DownloadParams,
     temp_path: Path,
     outcome: Mapping[str, Any],
+    target: Path,
 ) -> Path | None:
     """Deduplicação por sha256: a versão vigente com o mesmo conteúdo, ou ``None``.
 
@@ -740,18 +820,32 @@ def _keep_identical_version(
     """
     if not p.deduplicate_by_sha256:
         return None
-    existing = _find_existing_by_sha256(p.target, outcome["sha256"], client.logger)
+    existing = _find_existing_by_sha256(target, outcome["sha256"], client.logger)
     if existing is None:
         return None
     client.logger.debug(
         f"CAS-by-SHA256 deduplication: returning existing "
-        f"{existing.name} instead of creating new {p.target.name}"
+        f"{existing.name} instead of creating new {target.name}"
     )
     # Clean up temp file
     with contextlib.suppress(OSError):
         temp_path.unlink()
-    # Sync mtime and return existing (already has manifest)
-    _sync_mtime_from_last_modified(existing, outcome.get("last_modified"))
+    _confirm_kept(client, p, existing, outcome)
+    return existing
+
+
+def _confirm_kept(
+    client: HttpClient,
+    p: DownloadParams,
+    existing: Path,
+    outcome: Mapping[str, Any],
+    *,
+    sync_mtime: bool = True,
+) -> None:
+    """A versão mantida vale: mtime, sidecar completado e ``verified_at``."""
+    # Sync mtime (the kept version already has its manifest)
+    if sync_mtime:
+        _sync_mtime_from_last_modified(existing, outcome.get("last_modified"))
     _enrich_sidecar_from_outcome(
         existing,
         outcome,
@@ -767,7 +861,6 @@ def _keep_identical_version(
         outcome.get("final_url", p.url),
         client.logger,
     )
-    return existing
 
 
 def _find_existing_by_sha256(
@@ -792,7 +885,6 @@ def _find_existing_by_sha256(
     Returns:
         Path to existing file with matching SHA-256, or None if not found.
     """
-    from .files import sha256_file
     from .lake import file_key
 
     # A chave lógica ignora a extensão e o carimbo ``@AAAAMMDD``; o arquivo
@@ -838,9 +930,14 @@ def _find_existing_by_sha256(
     return None
 
 
-def _publish(p: DownloadParams, outcome: Mapping[str, Any]) -> None:
-    """Depois da promoção: mtime pelo ``Last-Modified`` e o sidecar do download."""
-    target = p.target
+def _publish(
+    p: DownloadParams, outcome: Mapping[str, Any], target: Path | None = None
+) -> None:
+    """Depois da promoção: mtime pelo ``Last-Modified`` e o sidecar do download.
+
+    ``target`` é onde o arquivo ficou (o do pedido, se omitido).
+    """
+    target = target or p.target
     _sync_mtime_from_last_modified(target, outcome.get("last_modified"))
     # ``head`` may be unbound when the freshness check failed with
     # a FetchError (e.g. HEAD 404/5xx) — always read headers captured

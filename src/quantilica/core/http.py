@@ -1575,6 +1575,7 @@ class HttpClient:
         source_modified: dt.datetime | None = None,
         modified_source: str | None = None,
         expected_size: int | None = None,
+        target_for_last_modified: Callable[[dt.datetime], Path] | None = None,
     ) -> Path:
         """Stream a URL to disk with freshness check, atomic write, and manifest.
 
@@ -1654,6 +1655,77 @@ class HttpClient:
         is recorded with it, and may be given without a date to state why
         there is none (e.g. ``"coleta"``).
 
+        **Stamping by the downloaded file (``target_for_last_modified``).** The
+        stamp of a raw name (``@AAAAMMDD``) is meant to be the modification date
+        of the file that was downloaded, but a caller that built ``target_path``
+        from an earlier query (a HEAD) names the file after the edition it saw
+        then; a source that rewrites the file in between gets the new content
+        under the old name (and, if that name existed, over the old edition).
+        With ``target_for_last_modified`` (a callable that receives the
+        ``Last-Modified`` of the GET response, as an aware ``datetime``, and
+        returns the final path), after the body is downloaded and validated in
+        the temporary file and before it is moved into place:
+
+        * the destination is recomputed from the response (no ``Last-Modified``
+          in the response: ``target_path`` stays, and the time that names a
+          sibling comes from the freshness HEAD, then from a ``"header"`` date the
+          caller gave as ``source_modified``; with no date at all, an existing
+          version of the same file with the same content is returned and nothing
+          is written). The callable's directory must be on the same filesystem
+          as ``target_path``;
+        * the *top* version of the day (the one ``select_current`` would pick; no
+          time counts as midnight) decides. Same content: nothing is rewritten, it
+          behaves as "already exists" and that path is returned (its manifest is
+          kept and only completed and marked verified; if it is missing or
+          describes other content it is rewritten, and the mtime only moves
+          forward). Other content whose own ``Last-Modified`` (the manifest's
+          ``source_meta``; the mtime only when there is none and it falls on the
+          day of the name) is NEWER than the
+          response's: an old edition served by a lagging mirror; nothing is
+          written, the top version is kept (logged as a WARNING with both names,
+          dates and sizes) and returned, and the
+          freshness check does not ask again for an edition older than the one on
+          disk. This is the one case in which a real republication of an older
+          edition on the same day is not kept. Otherwise the new edition goes to a
+          sibling named with the time of
+          the response's own ``Last-Modified`` (``@AAAAMMDDTHHMMSS``, see
+          :func:`quantilica.core.lake.timed_version_path`), even when its content
+          equals an earlier version of the day (the source went back to the
+          previous edition with a new date, and the current version must be the
+          one it serves);
+        * if the sibling also holds other content (a third content with the same
+          ``Last-Modified``), :class:`StorageError` is raised naming both files
+          and what to do; nothing is removed. This case is an error on purpose:
+          there is no honest name for it;
+        * an existing file is never overwritten with different content, except one
+          PROVEN corrupt, and only the format validation (``expected_format``)
+          proves it (a truncated ZIP has no central directory). Without
+          ``expected_format`` nothing is proof and no file is replaced; a manifest
+          that merely disagrees with the data (another ``sha256``, a larger size)
+          proves nothing, and an I/O error while reading is raised, not taken as
+          corruption. A manifest left without its file (sidecar-only retention)
+          with another ``sha256`` also holds the name, and its own
+          ``Last-Modified`` counts when deciding that what arrived is an old
+          edition;
+        * the file is put in place with ``os.link`` (fails if the destination
+          exists), so two processes never overwrite each other: on
+          ``FileExistsError`` the occupant is evaluated again; on a filesystem
+          without hard links it falls back to ``os.replace`` after checking that
+          the destination does not exist, which leaves a short race window;
+        * the manifest (``path``, ``sha256``, ``source_meta``) describes the file
+          at its final name, and the final path is returned. A crash between the
+          data and the manifest leaves the data without it (or with the previous
+          one) until a later download of that day rewrites it;
+        * the freshness check also looks at the name the HEAD's
+          ``Last-Modified`` gives, at its time-stamped sibling and at the top
+          version of the day, so the edition already downloaded is not
+          downloaded again.
+
+        ``deduplicate_by_sha256`` applies to the final name. Resume, ``skip``
+        (fresh), ``expected_format`` and the size checks work as without it.
+        Without the callable (the default) nothing changes. The asynchronous
+        client does not take it.
+
         Args:
             url: The URL to download.
             target_path: The local path to save the file.
@@ -1681,6 +1753,10 @@ class HttpClient:
                 is taken as UTC), used only when the server sends no
                 ``Last-Modified``.
             modified_source: Provenance of ``source_modified``.
+            target_for_last_modified: Recomputes the destination from the
+                ``Last-Modified`` of the GET response and turns on the rule
+                "never overwrite different content" (see above). ``None``
+                (default) keeps the previous behavior.
             expected_size: The size in bytes the caller knows the resource has
                 (e.g. the ``size`` a catalog lists), for servers that state no
                 size in the response (chunked, no ``Content-Length``). Used
@@ -1741,6 +1817,7 @@ class HttpClient:
                 source_modified=source_modified,
                 modified_source=modified_source,
                 expected_size=expected_size,
+                target_for_last_modified=target_for_last_modified,
             ),
         )
 
