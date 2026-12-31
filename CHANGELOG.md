@@ -5,6 +5,12 @@ Todas as mudanças notáveis deste projeto serão documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [Unreleased]
+
+### Corrigido
+
+- **`standalone_main` sem `argv` volta a expandir os argumentos no Windows.** A CLI autônoma passava a lista de `sys.argv` pronta ao app, e o click só expande `~`, variáveis de ambiente e curingas quando ele mesmo lê a linha de comando.
+
 ## [0.44.0] - 2026-12-30
 
 ### Adicionado

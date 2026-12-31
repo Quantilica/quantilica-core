@@ -77,11 +77,11 @@ def test_main_passa_o_argv_ao_app_sem_tocar_sys_argv(monkeypatch) -> None:
     assert sys.argv == ["prog", "original"]
 
 
-def test_main_sem_argv_usa_sys_argv(monkeypatch) -> None:
-    monkeypatch.setattr(sys, "argv", ["prog", "check", "-o", "/x"])
+def test_main_sem_argv_deixa_o_app_ler_sys_argv() -> None:
+    # Passar a lista pronta desligaria a expansão de argumentos do click no Windows.
     recebido: list = []
     standalone_main(recebido.append, None, install_name="x")
-    assert recebido == [["check", "-o", "/x"]]
+    assert recebido == [None]
 
 
 def test_main_repassa_o_codigo_de_saida_do_app() -> None:

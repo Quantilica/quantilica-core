@@ -96,7 +96,9 @@ def standalone_main(
             file=sys.stderr,
         )
         raise SystemExit(1)
-    args = list(sys.argv[1:] if argv is None else argv)
+    # Com ``None`` é o próprio click que lê ``sys.argv``: só assim, no Windows, ele
+    # expande ``~``, variáveis de ambiente e curingas.
+    args = None if argv is None else list(argv)
     try:
         app(args)
     except KeyboardInterrupt:
