@@ -50,9 +50,11 @@ from .files_extract import (  # noqa: F401
     _seven_zip_extract,
     _temp_extraction_dir,
     _unsupported_suffix,
-    decompress_archive,
-    extracted_archive,
 )
+
+# ``X as X``: sem isso o verificador de tipos de quem importa daqui recusa o nome.
+from .files_extract import decompress_archive as decompress_archive
+from .files_extract import extracted_archive as extracted_archive
 
 # O que mudou de arquivo continua sendo de ``quantilica.core.files``.
 for _movido in (decompress_archive, extracted_archive):

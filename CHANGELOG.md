@@ -9,7 +9,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ### Alterado
 
-- **`quantilica.core.http` e `quantilica.core.files` foram divididos em módulos por assunto** (`http_base`, `http_policy`, `http_host_traffic`, `http_reads`, `http_downloads_api`, `http_sidecar`, `http_freshness`, `http_zip`, `http_async` e `files_extract`), sem mudança de comportamento. Tudo o que era importável de `http` e de `files` continua sendo, e é o mesmo objeto; as classes e funções públicas mantêm o `__module__` antigo, e os nomes de logger não mudam. Um `monkeypatch` nesses dois módulos sobre um nome usado só por código que mudou de arquivo (`async_retry_call`, por exemplo) precisa apontar para o módulo novo.
+- **`quantilica.core.http` e `quantilica.core.files` foram divididos em módulos por assunto** (`http_base`, `http_policy`, `http_host_traffic`, `http_reads`, `http_downloads_api`, `http_sidecar`, `http_freshness`, `http_zip`, `http_async` e `files_extract`), sem mudança de comportamento. Tudo o que era importável de `http` e de `files` continua sendo, e é o mesmo objeto; as classes e funções públicas mantêm o `__module__` antigo, e os nomes de logger não mudam. Um `monkeypatch` nesses dois módulos sobre um nome usado por código que mudou de arquivo, no todo (`async_retry_call`) ou em parte (`retry_call`, `time`, `_find_7z`), precisa apontar também para o módulo novo; trocar um atributo do próprio módulo usado (`http.httpx2.Client`, `http.time.sleep`) continua valendo.
 
 ### Descontinuado
 
