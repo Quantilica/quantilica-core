@@ -42,6 +42,7 @@ from .files_extract import (  # noqa: F401
     _is_junk_parts,
     _is_within,
     _needs_seven_zip,
+    _open_source,
     _pick_result,
     _require_archive,
     _resolve_output_dir,
@@ -308,7 +309,7 @@ def _check_zip(path: Path, label: str) -> None:
     """
     tool: str | None = None
     try:
-        with zipfile.ZipFile(path) as archive:
+        with _open_source(path) as source, zipfile.ZipFile(source) as archive:
             readable = _zip_readable_methods()
             unreadable = [
                 info.filename
@@ -338,7 +339,12 @@ def _check_zip(path: Path, label: str) -> None:
         if not _is_bad_archive(exc):
             raise
         raise CorruptPayloadError(f"{label}: ZIP inválido: {exc}") from exc
-    proc = subprocess.run([tool, "t", "-bd", str(path)], capture_output=True, text=True)
+    proc = subprocess.run(
+        [tool, "t", "-bd", str(path)],
+        capture_output=True,
+        text=True,
+        errors="replace",
+    )
     if proc.returncode != 0:
         detail = (proc.stdout.strip() or proc.stderr.strip())[-200:]
         raise CorruptPayloadError(f"{label}: ZIP inválido: {detail}")
@@ -455,7 +461,10 @@ def check_payload(
         if tool is None:
             return
         proc = subprocess.run(
-            [tool, "t", "-bd", str(path)], capture_output=True, text=True
+            [tool, "t", "-bd", str(path)],
+            capture_output=True,
+            text=True,
+            errors="replace",
         )
         if proc.returncode != 0:
             raise CorruptPayloadError(

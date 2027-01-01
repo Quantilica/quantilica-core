@@ -255,6 +255,11 @@ def test_decompress_archive_unsupported_suffix_falls_back_to_seven_zip(
         decompress_archive(bogus)
 
 
+def _saida_do_7z(cmd: list[str]) -> Path:
+    """Onde o 7-Zip foi mandado gravar (``-o``)."""
+    return Path(next(arg for arg in cmd if arg.startswith("-o"))[2:])
+
+
 def test_decompress_archive_7z_uses_subprocess_fallback(tmp_path, monkeypatch):
     import quantilica.core.files as files_mod
 
@@ -267,7 +272,7 @@ def test_decompress_archive_7z_uses_subprocess_fallback(tmp_path, monkeypatch):
 
     def fake_run(cmd, **kwargs):
         called["cmd"] = cmd
-        (out_dir / "payload.csv").write_bytes(b"a\n1\n")
+        (_saida_do_7z(cmd) / "payload.csv").write_bytes(b"a\n1\n")
         result = type("R", (), {"returncode": 0, "stderr": b""})()
         return result
 
@@ -309,7 +314,7 @@ def test_decompress_archive_usa_o_binario_7zz_quando_nao_ha_7z(tmp_path, monkeyp
     def fake_run(cmd, **kwargs):
         called["cmd"] = cmd
         called["stdin"] = kwargs.get("stdin")
-        (out_dir / "table.csv").write_bytes(b"a;b\n1;2\n")
+        (_saida_do_7z(cmd) / "table.csv").write_bytes(b"a;b\n1;2\n")
         return type("R", (), {"returncode": 0, "stderr": b""})()
 
     monkeypatch.setattr(files_mod.shutil, "which", fake_which)
@@ -381,7 +386,7 @@ def test_decompress_archive_rar_falls_back_to_seven_zip(tmp_path, monkeypatch):
     out_dir.mkdir()
 
     def fake_run(cmd, **kwargs):
-        (out_dir / "table.xlsx").write_bytes(b"xlsx")
+        (_saida_do_7z(cmd) / "table.xlsx").write_bytes(b"xlsx")
         return type("R", (), {"returncode": 0, "stderr": b""})()
 
     monkeypatch.setattr(files_mod.subprocess, "run", fake_run)
@@ -730,7 +735,7 @@ def test_decompress_archive_7z_remove_lixo_criado_e_preserva_o_que_ja_existia(
 
     def fake_run(cmd, **kwargs):
         for name in ("dados.csv", "~$dados.xlsx", "md5_dados.txt", "Thumbs.db"):
-            (out_dir / name).write_bytes(b"x")
+            (_saida_do_7z(cmd) / name).write_bytes(b"x")
         return type("R", (), {"returncode": 0, "stderr": b""})()
 
     monkeypatch.setattr(files_mod.subprocess, "run", fake_run)

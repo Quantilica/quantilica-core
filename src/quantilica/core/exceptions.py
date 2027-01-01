@@ -2,11 +2,20 @@
 
 from typing import Any
 
+_OS_FIELDS = ("errno", "strerror", "filename", "filename2", "winerror")
 
-def _restore(cls: type[BaseException], args: tuple[Any, ...]) -> BaseException:
+
+def _restore(
+    cls: type[BaseException],
+    args: tuple[Any, ...],
+    os_fields: dict[str, Any] | None = None,
+) -> BaseException:
     """Rebuild an unpickled exception without calling its ``__init__``."""
     exc = cls.__new__(cls, *args)
     exc.args = args
+    # of an ``OSError`` subclass: they live outside ``args`` and ``__dict__``
+    for name, value in (os_fields or {}).items():
+        setattr(exc, name, value)
     return exc
 
 
@@ -21,7 +30,11 @@ class QuantilicaError(Exception):
     def __reduce__(self) -> tuple[Any, ...]:
         # ``Exception`` would call ``cls(*args)``, with ``args`` being only the
         # message: a subclass with its own ``__init__`` could not be rebuilt.
-        return _restore, (type(self), self.args), self.__dict__
+        args: tuple[Any, ...] = (type(self), self.args)
+        if isinstance(self, OSError):
+            fields = {n: getattr(self, n, None) for n in _OS_FIELDS}
+            args += ({n: v for n, v in fields.items() if v is not None},)
+        return _restore, args, self.__dict__
 
 
 class ConfigError(QuantilicaError):

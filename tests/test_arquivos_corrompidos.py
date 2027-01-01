@@ -139,13 +139,14 @@ def test_falha_preserva_o_que_ja_estava_no_destino(tmp_path: Path) -> None:
     destino = tmp_path / "destino"
     (destino / "sub").mkdir(parents=True)
     (destino / "meu.txt").write_text("fica")
-    # o membro que quebra já existia: foi reaberto e ficaria pela metade
+    # o membro que quebra já existia: continua como estava
     (destino / "dois.csv").write_text("antigo")
 
     with pytest.raises(StorageError):
         decompress_archive(arquivo, destino)
 
-    assert sorted(p.name for p in destino.rglob("*")) == ["meu.txt", "sub"]
+    assert sorted(p.name for p in destino.rglob("*")) == ["dois.csv", "meu.txt", "sub"]
+    assert (destino / "dois.csv").read_text() == "antigo"
 
 
 def test_tar_truncado_continua_sendo_eoferror(tmp_path: Path) -> None:

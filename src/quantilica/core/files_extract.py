@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import errno
+import io
+import logging
 import lzma
+import os
 import re
 import shutil
 import stat
@@ -14,10 +17,13 @@ import warnings
 import zipfile
 import zlib
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
+from typing import Any
 
 from .exceptions import StorageError
+
+_LOGGER = logging.getLogger(__name__)
 
 _ZIP_SUFFIX = ".zip"
 _TAR_SUFFIXES = (
@@ -32,31 +38,74 @@ _TAR_SUFFIXES = (
 )
 
 
-# What the stdlib readers raise for a damaged, truncated or unreadable archive:
-# ``RuntimeError`` is the encrypted ZIP member (and ``NotImplementedError``, a
-# compression method or ZIP feature that ``zipfile`` does not read).
+# What the stdlib readers raise for a damaged, truncated or unreadable archive
+# (``NotImplementedError``: a compression method or ZIP feature that ``zipfile``
+# does not read).
 _BAD_ARCHIVE_ERRORS = (
     zipfile.BadZipFile,
     tarfile.TarError,
     EOFError,
     zlib.error,
     lzma.LZMAError,
-    RuntimeError,
+    NotImplementedError,
     UnicodeDecodeError,
 )
 
 
-def _is_bad_archive(exc: BaseException) -> bool:
-    """Whether ``exc``, raised while reading an archive, is the archive's fault.
+def _is_bad_archive(exc: BaseException, *, reading: bool = True) -> bool:
+    """Whether ``exc``, raised while handling an archive, is the archive's fault.
 
     An ``OSError`` with an ``errno`` comes from the system (disk full,
     permission, I/O error) and says nothing about the file. Without one it is
-    the ``bz2``/``gzip`` readers refusing the data; ``EINVAL`` is a seek to an
-    offset that a damaged ZIP index points to.
+    the ``bz2``/``gzip`` readers refusing the data. ``EINVAL`` counts only while
+    ``reading`` the archive (a seek to an offset that a damaged index points
+    to); while writing it is the system's (a name the filesystem refuses).
+    ``RuntimeError`` counts only for the encrypted ZIP member.
     """
     if isinstance(exc, OSError):
-        return exc.errno in (None, errno.EINVAL)
+        return exc.errno is None or (reading and exc.errno == errno.EINVAL)
+    if isinstance(exc, RuntimeError) and "password required" in str(exc):
+        return True
     return isinstance(exc, _BAD_ARCHIVE_ERRORS)
+
+
+class _SourceFile(io.FileIO):
+    """The archive being read, remembering the system error of a failed read.
+
+    The stdlib readers turn an I/O error into "not a ZIP file" or "not a bzip2
+    file", sometimes without keeping the ``OSError`` anywhere.
+    """
+
+    error: OSError | None = None
+    _read_into = io.FileIO.readinto
+    _read_all = io.FileIO.readall
+
+    def readinto(self, buffer):  # type: ignore[override]
+        try:
+            return self._read_into(buffer)
+        except OSError as exc:
+            self.error = exc
+            raise
+
+    def readall(self):
+        try:
+            return self._read_all()
+        except OSError as exc:
+            self.error = exc
+            raise
+
+
+@contextmanager
+def _open_source(archive: Path) -> Iterator[io.BufferedReader[Any]]:
+    """Open ``archive``; a failed read of it is raised as the ``OSError`` it was."""
+    raw = _SourceFile(archive)
+    with io.BufferedReader(raw) as source:
+        try:
+            yield source
+        except Exception as exc:
+            if raw.error is None or raw.error.errno is None or raw.error is exc:
+                raise
+            raise raw.error from exc
 
 
 class _TruncatedArchiveError(StorageError, EOFError):
@@ -70,61 +119,11 @@ def _bad_archive(message: str, cause: BaseException) -> StorageError:
     return StorageError(message)
 
 
-def _state(path: Path) -> tuple[int, int, int] | None:
-    """What tells whether ``path`` was written to; ``None``: it does not exist."""
-    try:
-        st = path.lstat()
-    except OSError:
-        return None
-    return st.st_mtime_ns, st.st_size, st.st_ino
-
-
-@contextmanager
-def _undo_on_failure(dest: Path) -> Iterator[Callable[[Path], None]]:
-    """Remove what a failed extraction wrote into ``dest``.
-
-    The caller passes each path to the yielded function right before writing
-    it. On any exception, the files and folders that did not exist are removed,
-    and so is the file that was being written over, if it changed (it is left
-    half-written). Everything else in ``dest`` stays.
-    """
-    created: set[Path] = set()
-    last: tuple[Path, tuple[int, int, int] | None] | None = None
-
-    def writing(target: Path) -> None:
-        nonlocal last
-        for path in (target, *target.parents):
-            if path == dest or not _is_within(dest, path) or _state(path):
-                break
-            created.add(path)
-        last = target, _state(target)
-
-    try:
-        yield writing
-    except BaseException:
-        if last is not None:
-            target, before = last
-            if before is not None and _state(target) not in (before, None):
-                created.add(target)
-        _remove_created(created)
-        raise
-
-
-def _remove_created(paths: Iterable[Path]) -> None:
-    """Remove files and empty folders, deepest first, without ever raising."""
-    for path in sorted(paths, key=lambda p: len(p.parts), reverse=True):
-        try:
-            if path.is_dir() and not path.is_symlink():
-                path.rmdir()
-            else:
-                path.unlink(missing_ok=True)
-        except OSError as exc:
-            if path.exists():
-                warnings.warn(
-                    f"Could not remove partial output {path}: {exc}",
-                    RuntimeWarning,
-                    stacklevel=2,
-                )
+def _set_times(folders: Iterable[tuple[Path, float]]) -> None:
+    """Give the folders that were merged into existing ones their archive time."""
+    for folder, mtime in sorted(folders, reverse=True):
+        with suppress(OSError):
+            os.utime(folder, (mtime, mtime))
 
 
 def _find_7z() -> str | None:
@@ -150,6 +149,12 @@ def _is_within(base: Path, candidate: Path) -> bool:
 
 
 _EXTRACT_PREFIX = "quantilica_extract_"
+# What 7-Zip reports as ``errno=N`` that is the machine's fault, not the file's.
+_DISK_ERRNOS = frozenset(
+    getattr(errno, name)
+    for name in ("ENOSPC", "EDQUOT", "EIO", "EROFS", "EFBIG")
+    if hasattr(errno, name)
+)
 _NOT_AN_ARCHIVE = re.compile(
     r"can ?not open the file as|can't open as archive|is not archive|unsupported",
     re.IGNORECASE,
@@ -172,41 +177,202 @@ def _temp_extraction_dir(parent: Path | str | None = None) -> Path:
     return Path(tempfile.mkdtemp(prefix=_EXTRACT_PREFIX, dir=parent))
 
 
-def _rmtree_robust(path: Path) -> None:
+def _rmtree_robust(path: Path, error: BaseException | None = None) -> None:
     """Remove ``path`` recursively without ever raising.
 
     Read-only entries are made writable and retried. Any failure that remains
-    becomes a ``RuntimeWarning`` so cleanup never masks an exception that is
-    already propagating.
+    is added as a note to ``error``, the exception already propagating, or,
+    without one, becomes a ``RuntimeWarning``.
 
     Args:
         path: Directory to remove.
+        error: Exception being handled by the caller, if any.
     """
+    failures: list[str] = []
 
     def _on_error(func: Callable[..., object], name: str, exc: BaseException) -> None:
         if isinstance(exc, FileNotFoundError):
             return
         try:
             target = Path(name)
-            for node in (target, target.parent):
+            nodes = (target,) if target == path else (target, target.parent)
+            for node in nodes:
                 if node.exists() and not node.is_symlink():
                     node.chmod(node.stat().st_mode | stat.S_IRWXU)
             func(name)
-        except OSError as retry_exc:
-            warnings.warn(
-                f"Could not remove extraction path {name}: {retry_exc}",
-                RuntimeWarning,
-                stacklevel=2,
-            )
+        except Exception as retry_exc:
+            failures.append(f"Could not remove extraction path {name}: {retry_exc}")
 
     try:
         shutil.rmtree(path, onexc=_on_error)
-    except OSError as exc:  # pragma: no cover - defensive
-        warnings.warn(
-            f"Could not remove extraction directory {path}: {exc}",
-            RuntimeWarning,
-            stacklevel=2,
-        )
+    except Exception as exc:
+        failures.append(f"Could not remove extraction directory {path}: {exc}")
+
+    if not failures:
+        return
+    message = "\n".join(failures[:5])
+    if error is not None:
+        error.add_note(message)
+        return
+    try:
+        warnings.warn(message, RuntimeWarning, stacklevel=2)
+    except Exception:  # warnings turned into errors: cleanup still must not raise
+        _LOGGER.warning("%s", message)
+
+
+# Hidden: ``glob.glob`` and shell globs of the destination do not see it.
+_STAGING_PREFIX = ".quantilica_partial_"
+
+
+@contextmanager
+def _staging(dest: Path) -> Iterator[Path]:
+    """A folder of this call alone, inside ``dest``, removed on exit.
+
+    Inside ``dest`` it is on the same filesystem (so publishing is a rename),
+    needs no permission on the parent and inherits group and default ACL.
+    """
+    staging = Path(tempfile.mkdtemp(prefix=_STAGING_PREFIX, dir=dest))
+    try:
+        yield staging
+    except BaseException as exc:
+        _rmtree_robust(staging, exc)
+        raise
+    _rmtree_robust(staging)
+
+
+def _blocked(archive: Path, name: object) -> StorageError:
+    return StorageError(f"Blocked path traversal in archive {archive.name}: {name}")
+
+
+def _publish(
+    archive: Path,
+    staging: Path,
+    dest: Path,
+    *,
+    follow_links: bool,
+    keep_mode: bool,
+    check_writable: bool,
+) -> None:
+    """Move what is in ``staging`` into ``dest``, entry by entry.
+
+    Every move is checked before the first one, so that a conflict, a link
+    that leaves ``dest`` or a missing permission leave ``dest`` untouched. A
+    failure of the moves themselves (I/O error) is not rolled back: the
+    entries already moved stay.
+
+    Args:
+        archive: The archive, for messages.
+        staging: Folder with the extracted entries, inside ``dest``.
+        dest: Destination directory (resolved).
+        follow_links: Write a file through a link of ``dest`` that stays inside
+            it (ZIP and TAR); otherwise the link is replaced (7-Zip). A link to
+            a folder is always followed.
+        keep_mode: A file written over keeps its mode (ZIP).
+        check_writable: Refuse to write over a read-only file (ZIP and TAR).
+    """
+    moves = _plan_moves(
+        archive,
+        str(staging),
+        dest,
+        str(dest),
+        follow_links=follow_links,
+        keep_mode=keep_mode,
+        check_writable=check_writable,
+    )
+    for source, final in moves:
+        _move(source, final)
+
+
+def _plan_moves(
+    archive: Path,
+    source: str,
+    dest: Path,
+    target_dir: str,
+    **rules: bool,
+) -> list[tuple[str, str]]:
+    """The ``(source, final)`` moves of :func:`_publish`, checked; none is made."""
+    if not os.access(target_dir, os.W_OK | os.X_OK):
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), target_dir)
+    moves: list[tuple[str, str]] = []
+    with os.scandir(source) as entries:
+        for entry in entries:
+            final = os.path.join(target_dir, entry.name)
+            found = _lstat(final)
+            if entry.is_symlink():
+                pointed = os.path.join(target_dir, os.readlink(entry.path))
+                _require_inside(archive, dest, pointed, entry.name)
+            elif found is not None and stat.S_ISLNK(found.st_mode):
+                if entry.is_dir() or rules["follow_links"]:
+                    final = _require_inside(archive, dest, final, entry.name)
+                    found = _lstat(final)
+                    if found is None and entry.is_dir():  # dangling
+                        raise _conflict(errno.EEXIST, final)
+            if found is None:
+                moves.append((entry.path, final))
+            elif entry.is_dir(follow_symlinks=False):
+                if not stat.S_ISDIR(found.st_mode):
+                    raise _conflict(errno.EEXIST, final)
+                moves += _plan_moves(archive, entry.path, dest, final, **rules)
+            else:
+                if stat.S_ISDIR(found.st_mode):
+                    raise _conflict(errno.EISDIR, final)
+                if not entry.is_symlink() and stat.S_ISREG(found.st_mode):
+                    _check_overwrite(entry.path, final, found.st_mode, **rules)
+                moves.append((entry.path, final))
+    return moves
+
+
+def _lstat(path: str) -> os.stat_result | None:
+    try:
+        return os.lstat(path)
+    except FileNotFoundError:
+        return None
+
+
+def _require_inside(archive: Path, dest: Path, path: str, name: str) -> str:
+    """The real path of ``path``, refused if it is outside ``dest``."""
+    real = os.path.realpath(path)
+    if not _is_within(dest, Path(real)):
+        raise _blocked(archive, name)
+    return real
+
+
+def _conflict(number: int, path: str) -> OSError:
+    """File where a folder goes (``EEXIST``) or the opposite (``EISDIR``)."""
+    return OSError(number, os.strerror(number), path)
+
+
+def _check_overwrite(
+    source: str,
+    final: str,
+    mode: int,
+    *,
+    keep_mode: bool,
+    check_writable: bool,
+    **_rules: bool,
+) -> None:
+    """Give writing over an existing file the rules of writing into it."""
+    if check_writable and not os.access(final, os.W_OK):
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), final)
+    if keep_mode:
+        os.chmod(source, stat.S_IMODE(mode))
+
+
+def _move(source: str, final: str) -> None:
+    """``os.replace``, for the cases where a plain one is refused."""
+    mode = os.lstat(source).st_mode
+    # moving a folder to another parent needs write permission on the folder
+    locked = stat.S_ISDIR(mode) and not mode & stat.S_IWUSR
+    if locked:
+        os.chmod(source, stat.S_IMODE(mode) | stat.S_IWUSR)
+    try:
+        os.replace(source, final)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:  # a mount point inside the destination
+            raise
+        shutil.move(source, final)
+    if locked:
+        os.chmod(final, stat.S_IMODE(mode))
 
 
 def _resolve_output_dir(output_dir: Path | str | None) -> Path:
@@ -247,39 +413,43 @@ def _safe_zip_extract(archive: Path, dest: Path) -> tuple[list[Path], int]:
     Raises:
         StorageError: If a member would escape the destination (Zip Slip) or
             the archive is damaged, truncated, encrypted or uses a method that
-            ``zipfile`` does not read. What was written is removed.
+            ``zipfile`` does not read. ``dest`` is left as it was.
     """
     resolved_dest = dest.resolve()
     extracted: list[Path] = []
     skipped = 0
+    reading = True  # until the index is read
     try:
+        size = archive.stat().st_size
         with (
-            zipfile.ZipFile(archive) as zf,
-            _undo_on_failure(resolved_dest) as writing,
+            _open_source(archive) as source,
+            zipfile.ZipFile(source) as zf,
+            _staging(resolved_dest) as staging,
         ):
+            reading = False
             for info in zf.infolist():
                 target = (resolved_dest / info.filename).resolve()
                 if not _is_within(resolved_dest, target):
-                    raise StorageError(
-                        f"Blocked path traversal in archive {archive.name}: "
-                        f"{info.filename}"
-                    )
+                    raise _blocked(archive, info.filename)
                 if info.is_dir():
                     continue
                 if _is_junk_name(info.filename):
                     skipped += 1
                     continue
-                # where ``extract`` writes: it drops "", "." and ".." parts
-                parts = info.filename.split("/")
-                writing(
-                    resolved_dest.joinpath(
-                        *(p for p in parts if p not in ("", ".", ".."))
-                    )
-                )
-                zf.extract(info, resolved_dest)
+                if not 0 <= info.header_offset < size:
+                    raise zipfile.BadZipFile("Bad offset for file header")
+                zf.extract(info, staging)
                 extracted.append(resolved_dest / info.filename)
+            _publish(
+                archive,
+                staging,
+                resolved_dest,
+                follow_links=True,
+                keep_mode=True,
+                check_writable=True,
+            )
     except Exception as exc:
-        if not _is_bad_archive(exc):
+        if not _is_bad_archive(exc, reading=reading):
             raise
         raise _bad_archive(f"Invalid ZIP archive: {archive}", exc) from exc
     return extracted, skipped
@@ -303,36 +473,47 @@ def _safe_tar_extract(archive: Path, dest: Path) -> tuple[list[Path], int]:
 
     Raises:
         StorageError: If the archive is not a valid TAR, or is damaged or
-            truncated. What was written is removed.
+            truncated. ``dest`` is left as it was.
     """
     resolved_dest = dest.resolve()
     extracted: list[Path] = []
     skipped = 0
+    reading = True  # until the index is read
     try:
-        with tarfile.open(archive, "r:*") as tf:
-            members = tf.getmembers()
-            wanted = [m for m in members if not _is_junk_name(m.name)]
-            with _undo_on_failure(resolved_dest) as writing:
-
-                def _announced() -> Iterator[tarfile.TarInfo]:
-                    for member in wanted:
-                        safe = tarfile.data_filter(member, str(resolved_dest))
-                        writing(resolved_dest / safe.name)
-                        yield member
-
-                tf.extractall(resolved_dest, members=_announced(), filter="data")
-            for member in members:
-                if not member.isfile():
-                    continue
+        with (
+            _open_source(archive) as source,
+            tarfile.open(archive, "r:*", fileobj=source) as tf,
+        ):
+            wanted: list[tarfile.TarInfo] = []
+            folders: list[tuple[Path, float]] = []
+            for member in tf.getmembers():
                 if _is_junk_name(member.name):
-                    skipped += 1
-                else:
-                    # O nome como o filtro o gravou: ``/etc/x`` vai para
-                    # ``dest/etc/x``, e juntar o nome cru devolveria ``/etc/x``.
-                    gravado = tarfile.data_filter(member, str(resolved_dest))
-                    extracted.append(resolved_dest / gravado.name)
+                    skipped += member.isfile()
+                    continue
+                # Refuses what would leave ``dest`` given what is already there
+                # (a link, say); ``extractall`` checks again, against staging.
+                # O nome como o filtro o grava: ``/etc/x`` vai para
+                # ``dest/etc/x``, e juntar o nome cru devolveria ``/etc/x``.
+                safe = tarfile.data_filter(member, str(resolved_dest))
+                wanted.append(member)
+                if member.isfile():
+                    extracted.append(resolved_dest / safe.name)
+                elif member.isdir():
+                    folders.append((resolved_dest / safe.name, member.mtime))
+            reading = False
+            with _staging(resolved_dest) as staging:
+                tf.extractall(staging, members=wanted, filter="data")
+                _publish(
+                    archive,
+                    staging,
+                    resolved_dest,
+                    follow_links=True,
+                    keep_mode=False,
+                    check_writable=True,
+                )
+            _set_times(folders)
     except Exception as exc:
-        if not _is_bad_archive(exc):
+        if not _is_bad_archive(exc, reading=reading):
             raise
         raise _bad_archive(f"Invalid TAR archive: {archive}", exc) from exc
     return extracted, skipped
@@ -343,10 +524,9 @@ def _seven_zip_extract(archive: Path, dest: Path) -> tuple[list[Path], int]:
 
     ``7z x`` keeps the member paths, so two members with the same base name in
     different folders (``a/dados.csv``, ``b/dados.csv``) are both written. Junk
-    (:func:`_is_junk_name`, checked on the path inside ``dest``) that this
-    extraction created is removed afterwards; junk that was already in
-    ``dest`` before is left alone (it belongs to the caller) but is not
-    returned. Every extracted file is checked to stay inside ``dest``.
+    (:func:`_is_junk_name`, checked on the path inside the archive) is removed
+    before anything reaches ``dest``, and so are the empty folders. Every
+    extracted file is checked to stay inside ``dest``.
 
     The binary is the first of ``7z``, ``7zz`` and ``7za`` found in ``PATH``.
     A ``.rar`` needs a 7-Zip build with the RAR codec.
@@ -365,12 +545,13 @@ def _seven_zip_extract(archive: Path, dest: Path) -> tuple[list[Path], int]:
             member would end up outside ``dest``.
     """
     resolved_dest = dest.resolve()
-    before = {p: _state(p) for p in dest.rglob("*")}
-    try:
+    kept: list[Path] = []
+    skipped = 0
+    with _staging(resolved_dest) as staging:
         result = subprocess.run(
             # With no binary found, "7z" lets the OS raise FileNotFoundError, which
             # the caller turns into the "not installed" message.
-            [_find_7z() or "7z", "x", str(archive), f"-o{dest}", "-y"],
+            [_find_7z() or "7z", "x", str(archive), f"-o{staging}", "-y"],
             check=False,
             capture_output=True,
             stdin=subprocess.DEVNULL,
@@ -379,6 +560,9 @@ def _seven_zip_extract(archive: Path, dest: Path) -> tuple[list[Path], int]:
             stderr = result.stderr.decode(errors="replace").strip()
             stdout = (getattr(result, "stdout", None) or b"").decode(errors="replace")
             detail = stderr or "unknown error"
+            for number in map(int, re.findall(r"errno=(\d+)", stderr)):
+                if number in _DISK_ERRNOS:
+                    raise OSError(number, os.strerror(number), str(dest))
             if archive.suffix.lower() == ".rar" and _NOT_AN_ARCHIVE.search(
                 f"{stdout}\n{stderr}"
             ):
@@ -388,43 +572,39 @@ def _seven_zip_extract(archive: Path, dest: Path) -> tuple[list[Path], int]:
                     "one with the codec or preconvert the archive to .zip/.tar.gz)"
                 )
             raise StorageError(f"7z failed to decompress {archive}: {detail}")
-    except BaseException:
-        # new files, and the old ones 7z had started to overwrite
-        _remove_created(
-            p
-            for p in dest.rglob("*")
-            if p not in before or (not p.is_dir() and _state(p) != before[p])
-        )
-        raise
-    kept: list[Path] = []
-    skipped = 0
-    created_dirs: list[Path] = []
-    for p in sorted(dest.rglob("*")):
-        if not _is_within(resolved_dest, p.resolve()):
-            if p not in before:
+        folders: list[Path] = []
+        for p in sorted(staging.rglob("*")):
+            if not _is_within(staging, p.resolve()):
+                raise _blocked(archive, p.relative_to(staging))
+            if p.is_dir():
+                folders.append(p)
+                continue
+            if not p.is_file():
+                continue
+            if _is_junk_name(p.relative_to(staging).as_posix()):
+                skipped += 1
                 p.unlink(missing_ok=True)
-                raise StorageError(
-                    f"Blocked path traversal in archive {archive.name}: "
-                    f"{p.relative_to(dest)}"
-                )
-            continue
-        if p.is_dir():
-            if p not in before:
-                created_dirs.append(p)
-            continue
-        if not p.is_file():
-            continue
-        if _is_junk_name(p.relative_to(dest).as_posix()):
-            skipped += 1
-            if p not in before:
-                p.unlink(missing_ok=True)
-        else:
-            kept.append(p)
-    for directory in reversed(created_dirs):
+            else:
+                kept.append(dest / p.relative_to(staging))
+        times: list[tuple[Path, float]] = []
+        for folder in reversed(folders):
+            try:
+                folder.rmdir()
+            except OSError:  # not empty: it holds extracted data
+                relative = folder.relative_to(staging)
+                times.append((resolved_dest / relative, folder.stat().st_mtime))
         try:
-            directory.rmdir()
-        except OSError:
-            pass  # not empty: it holds extracted data
+            _publish(
+                archive,
+                staging,
+                resolved_dest,
+                follow_links=False,
+                keep_mode=False,
+                check_writable=False,
+            )
+        except (FileExistsError, IsADirectoryError) as exc:
+            raise StorageError(f"7z failed to decompress {archive}: {exc}") from exc
+    _set_times(times)
     return kept, skipped
 
 
@@ -538,8 +718,17 @@ def decompress_archive(
     ``__MACOSX/`` entries (names compared case-insensitively). An archive with
     only junk extracts nothing and returns the destination directory. For
     ``.7z``/``.rar`` the external tool writes everything, so the junk files
-    that extraction created are removed afterwards (junk already in
-    ``output_dir`` is left alone).
+    are removed before the result reaches ``output_dir`` (junk already there
+    is left alone).
+
+    Members are extracted into a hidden folder of this call inside the
+    destination (``.quantilica_partial_*``) and moved to their places only when
+    the whole archive was read. A failure before that leaves the destination
+    as it was, files that would be written over included. The moves are
+    checked beforehand (file/folder conflict, link leaving the destination,
+    permission) but are not atomic as a whole: an I/O error in the middle of
+    them leaves the files already moved. A process killed in the middle leaves
+    the hidden folder behind.
 
     Resolution rules when ``target_extensions`` is not given:
 
@@ -584,8 +773,8 @@ def decompress_archive(
     dest = _temp_extraction_dir()
     try:
         return _extract_into(archive, dest, target_extensions)
-    except BaseException:
-        _rmtree_robust(dest)
+    except BaseException as exc:
+        _rmtree_robust(dest, exc)
         raise
 
 
@@ -607,8 +796,8 @@ def extracted_archive(
     leaving it.
 
     Removal never raises: read-only entries are made writable and retried, and
-    what still cannot be removed becomes a ``RuntimeWarning`` (a failure here
-    never masks the exception raised by the body).
+    what still cannot be removed becomes a ``RuntimeWarning``, or a note on the
+    exception raised by the body, which a failure here never masks.
 
     Example:
         >>> with extracted_archive(raw_zip, target_extensions=(".csv",)) as csv:
@@ -633,8 +822,10 @@ def extracted_archive(
     root = _temp_extraction_dir(dir)
     try:
         yield _extract_into(archive, root, target_extensions)
-    finally:
-        _rmtree_robust(root)
+    except BaseException as exc:
+        _rmtree_robust(root, exc)
+        raise
+    _rmtree_robust(root)
 
 
 def _is_junk_parts(parts: Iterable[str]) -> bool:
