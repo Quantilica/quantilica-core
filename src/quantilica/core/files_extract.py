@@ -207,7 +207,10 @@ def _safe_tar_extract(archive: Path, dest: Path) -> tuple[list[Path], int]:
                 if _is_junk_name(member.name):
                     skipped += 1
                 else:
-                    extracted.append(resolved_dest / member.name)
+                    # O nome como o filtro o gravou: ``/etc/x`` vai para
+                    # ``dest/etc/x``, e juntar o nome cru devolveria ``/etc/x``.
+                    gravado = tarfile.data_filter(member, str(resolved_dest))
+                    extracted.append(resolved_dest / gravado.name)
     except tarfile.TarError as exc:
         raise StorageError(f"Invalid TAR archive: {archive}") from exc
     return extracted, skipped

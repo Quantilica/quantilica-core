@@ -11,6 +11,10 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 - **`quantilica.core.http` e `quantilica.core.files` foram divididos em módulos por assunto** (`http_base`, `http_policy`, `http_host_traffic`, `http_reads`, `http_downloads_api`, `http_sidecar`, `http_freshness`, `http_zip`, `http_async` e `files_extract`), sem mudança de comportamento. Tudo o que era importável de `http` e de `files` continua sendo, e é o mesmo objeto; as classes e funções públicas mantêm o `__module__` antigo, e os nomes de logger não mudam. Um `monkeypatch` nesses dois módulos sobre um nome usado por código que mudou de arquivo, no todo (`async_retry_call`) ou em parte (`retry_call`, `time`, `_find_7z`), precisa apontar também para o módulo novo; trocar um atributo do próprio módulo usado (`http.httpx2.Client`, `http.time.sleep`) continua valendo.
 
+### Segurança
+
+- **`decompress_archive` e `extracted_archive` não devolvem mais um caminho fora do destino em TAR com membro de caminho absoluto.** O membro `/etc/hostname` era gravado dentro do destino, como deve ser, mas o caminho devolvido era o `/etc/hostname` da própria máquina, e quem chama lia o arquivo errado. Agora o caminho devolvido é o do arquivo extraído. ZIP e 7z não tinham o problema.
+
 ### Descontinuado
 
 - **`AsyncHttpClient.download_with_manifest` emite `DeprecationWarning` quando usado** e será removido na próxima versão MAJOR. Use `HttpClient.download_with_manifest`; em código assíncrono, chame-o com `asyncio.to_thread` (cancelar a tarefa não interrompe o download já em andamento na thread). O comportamento não muda até a remoção, e o restante do `AsyncHttpClient` continua.
