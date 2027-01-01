@@ -361,6 +361,7 @@ def test_disco_cheio_no_7z_e_oserror(
 
 
 @sem_7z
+@posix  # o 7-Zip falso é um script de shell
 @pytest.mark.parametrize("nome", ["a.7z", "a.zip"])
 def test_check_payload_com_saida_do_7z_que_nao_e_utf8(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, nome: str
@@ -388,7 +389,9 @@ class _ErroDeDisco(QuantilicaError, OSError):
 
 @pytest.mark.parametrize("copiar", [copy.copy, lambda e: pickle.loads(pickle.dumps(e))])
 def test_subclasse_de_oserror_mantem_errno_e_filename(copiar) -> None:
-    erro = _ErroDeDisco(errno.ENOSPC, "cheio", "/x", None, "/y")
+    # No Windows o errno sai do código do sistema (112: disco cheio).
+    winerror = 112 if os.name == "nt" else None
+    erro = _ErroDeDisco(errno.ENOSPC, "cheio", "/x", winerror, "/y")
     volta = copiar(erro)
     assert (volta.errno, volta.strerror, volta.filename, volta.filename2) == (
         errno.ENOSPC,
