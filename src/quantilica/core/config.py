@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,10 +13,24 @@ from .exceptions import ConfigError
 
 @dataclass(frozen=True)
 class EnvSettings:
-    """Read settings from an environment mapping using an optional prefix."""
+    """Read settings from an environment mapping using an optional prefix.
+
+    .. deprecated::
+        Sem uso no ecossistema. Leia ``os.environ`` diretamente
+        (:func:`load_dotenv` continua). Sai na próxima versão MAJOR.
+    """
 
     prefix: str = ""
     environ: Mapping[str, str] | None = None
+
+    def __post_init__(self) -> None:
+        # stacklevel=3 pula o __init__ gerado pela dataclass.
+        warnings.warn(
+            "EnvSettings está obsoleto e sai na próxima versão MAJOR; "
+            "leia os.environ diretamente (load_dotenv continua)",
+            DeprecationWarning,
+            stacklevel=3,
+        )
 
     def _source(self) -> Mapping[str, str]:
         return os.environ if self.environ is None else self.environ

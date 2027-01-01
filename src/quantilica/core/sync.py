@@ -15,6 +15,7 @@ import contextlib
 import datetime as dt
 import email.utils
 import json
+import warnings
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
@@ -215,6 +216,9 @@ class FtpFreshnessProbe:
 
     Issues ``SIZE`` (best-effort) and ``MDTM`` commands over a single
     connection. ``MDTM`` timestamps are interpreted as UTC (RFC 3659).
+
+    .. deprecated::
+        Sem uso no ecossistema e sem substituto. Sai na próxima versão MAJOR.
     """
 
     def __init__(self, client: FtpClient) -> None:
@@ -223,6 +227,12 @@ class FtpFreshnessProbe:
         Args:
             client: The FTP client used to query the server.
         """
+        warnings.warn(
+            "FtpFreshnessProbe está obsoleto e sai na próxima versão MAJOR; "
+            "não há substituto",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         self._client = client
 
     def probe(self, url: str) -> RemoteStat | None:

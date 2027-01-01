@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import warnings
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -28,9 +29,19 @@ class CacheEntry:
 
 
 class FileCache:
-    """Simple content cache stored on the local filesystem."""
+    """Simple content cache stored on the local filesystem.
+
+    .. deprecated::
+        Sem uso no ecossistema e sem substituto. Sai na próxima versão MAJOR,
+        junto com :class:`CacheEntry`.
+    """
 
     def __init__(self, root: str | os.PathLike[str]) -> None:
+        warnings.warn(
+            "FileCache está obsoleto e sai na próxima versão MAJOR; não há substituto",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         self.root = ensure_dir(root)
 
     def key_for_url(
