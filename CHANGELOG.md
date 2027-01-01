@@ -16,6 +16,10 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - **TAR com hardlink para um membro que não existe sai como `StorageError`** (antes, `KeyError`).
 - **As exceções do pacote sobrevivem a `pickle`**, inclusive de um pool de processos. `HttpStatusError`, `RetryableHttpStatusError`, `MaintenancePageError`, `CircuitOpenError` e `RetryError` falhavam ao ser reconstruídas, e `DocFormatError` voltava com `problems` trocado pela mensagem. Vale também para subclasses de `QuantilicaError` com `__init__` próprio; o `__init__` não é chamado de novo na volta. Subclasse que também é `OSError` mantém `errno`, `strerror` e `filename` em `pickle` e `copy`.
 
+### Alterado
+
+- **`quantilica.core.docs` dividido em `docs_base` e `docs_variaveis`, sem mudança de comportamento**; os nomes continuam importáveis de `quantilica.core.docs`.
+
 ## [0.46.0] - 2027-01-01
 
 ### Alterado
