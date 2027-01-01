@@ -9,7 +9,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ### Depreciado
 
-- **`FileCache`, `EnvSettings`, `remote_zip_members` e `FtpFreshnessProbe` emitem `DeprecationWarning` quando usados** (importar não avisa) e serão removidos na próxima versão MAJOR, junto com os tipos `CacheEntry` e `ZipMember`, que só servem a eles. Ninguém no ecossistema os usa. No lugar de `EnvSettings`, leia `os.environ` (`load_dotenv` continua); os outros não têm substituto. Os quatro saem da documentação pública.
+- **`FileCache`, `EnvSettings` e `FtpFreshnessProbe` emitem `DeprecationWarning` quando usados** (importar não avisa) e serão removidos na próxima versão MAJOR, junto com o tipo `CacheEntry`, que só serve ao `FileCache`. Ninguém no ecossistema os usa. No lugar de `EnvSettings`, leia `os.environ` (`load_dotenv` continua); os outros não têm substituto. Os três saem da documentação pública.
 
 ### Corrigido
 

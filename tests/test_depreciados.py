@@ -6,17 +6,9 @@ import subprocess
 import sys
 import warnings
 
-import pytest
-
 from quantilica.core.cache import FileCache
 from quantilica.core.config import EnvSettings
-from quantilica.core.http import remote_zip_members
 from quantilica.core.sync import FtpFreshnessProbe
-
-
-class _SemRede:
-    def head_or_get(self, url):
-        raise LookupError(url)
 
 
 def _avisa_aqui(nome, uso):
@@ -42,18 +34,10 @@ def test_ftp_freshness_probe_avisa():
     _avisa_aqui("FtpFreshnessProbe", lambda: FtpFreshnessProbe(object()))
 
 
-def test_remote_zip_members_avisa():
-    def uso():
-        with pytest.raises(LookupError):
-            remote_zip_members(_SemRede(), "https://exemplo.invalid/a.zip")
-
-    _avisa_aqui("remote_zip_members", uso)
-
-
 def test_importar_o_pacote_nao_avisa():
     codigo = (
         "import quantilica.core, quantilica.core.cache, quantilica.core.config;"
-        "from quantilica.core import FtpFreshnessProbe, ZipMember, remote_zip_members"
+        "from quantilica.core import FtpFreshnessProbe"
     )
     subprocess.run(
         [sys.executable, "-W", "error::DeprecationWarning", "-c", codigo], check=True
