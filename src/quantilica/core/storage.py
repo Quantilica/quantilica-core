@@ -14,6 +14,7 @@ from typing import Any, Literal
 from .dates import isoformat_utc
 from .exceptions import StorageError
 from .files import ensure_dir, sha256_file, write_bytes_atomic, write_text_atomic
+from .files_extract import _STAGING_PREFIX
 
 
 def stamp_filename(
@@ -208,7 +209,11 @@ class BaseDataRepository:
         root = self.storage.root
         if not root.exists():
             return []
-        return sorted(entry.name for entry in root.iterdir() if entry.is_dir())
+        return sorted(
+            entry.name
+            for entry in root.iterdir()
+            if entry.is_dir() and not entry.name.startswith(_STAGING_PREFIX)
+        )
 
     def path_for_entry(
         self,
@@ -559,7 +564,14 @@ class LocalStorage:
             return [self._key_from_path(base)]
         try:
             keys = [
-                self._key_from_path(path) for path in base.rglob("*") if path.is_file()
+                self._key_from_path(path)
+                for path in base.rglob("*")
+                if path.is_file()
+                # left behind by an extraction that was killed
+                and not any(
+                    part.startswith(_STAGING_PREFIX)
+                    for part in path.relative_to(base).parts
+                )
             ]
         except OSError as exc:
             raise StorageError(f"Could not list objects: {prefix}") from exc

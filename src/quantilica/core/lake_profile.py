@@ -129,6 +129,8 @@ from datetime import date
 from pathlib import Path
 from typing import Any, TypedDict
 
+from .files_extract import _STAGING_PREFIX
+
 __all__ = [
     "EXCLUDED_COLUMNS",
     "GRANULARIDADES",
@@ -324,10 +326,14 @@ def period_from_path(rel: Path | str) -> tuple[str, str] | None:
 
 
 def lake_parquet_files(base: Path) -> list[Path]:
-    """Parquets de um dataset, ordenados por caminho, sem ``_*`` nem ``.tmp``."""
+    """Parquets de um dataset, ordenados por caminho, sem ``_*``, ``.tmp`` nem sobra
+    de extração interrompida."""
 
     def ignored(rel: Path) -> bool:
-        return any(p.startswith("_") or ".tmp" in p.lower() for p in rel.parts)
+        return any(
+            p.startswith(("_", _STAGING_PREFIX)) or ".tmp" in p.lower()
+            for p in rel.parts
+        )
 
     return sorted(
         p

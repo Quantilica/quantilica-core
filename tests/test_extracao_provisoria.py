@@ -25,6 +25,8 @@ from quantilica.core.exceptions import (
     StorageError,
 )
 from quantilica.core.files import check_payload, decompress_archive
+from quantilica.core.lake_profile import lake_parquet_files
+from quantilica.core.storage import BaseDataRepository, LocalStorage
 
 DADO = b"a;b\n" + b"1;2\n" * 2000
 posix = pytest.mark.skipif(os.name == "nt", reason="permissões e symlinks POSIX")
@@ -349,7 +351,7 @@ def test_disco_cheio_no_7z_e_oserror(
 
     def cheio(cmd, **_k):
         return subprocess.CompletedProcess(
-            cmd, 2, b"", b"ERROR: errno=28 : No space left on device : a.csv"
+            cmd, 2, b"", b"\nSystem ERROR:\nerrno=28 : No space left on device\n"
         )
 
     monkeypatch.setattr(files_extract.subprocess, "run", cheio)
@@ -430,3 +432,287 @@ def test_pasta_que_ja_existia_recebe_a_data_do_arquivo(
     decompress_archive(arquivo, destino)
 
     assert int((destino / "sub").stat().st_mtime) == 900_000_000
+
+
+def test_pasta_criada_entre_o_plano_e_a_troca_e_juntada(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    arquivo = _arquivo(tmp_path, "zip", {"sub/a.csv": DADO, "sub/d/b.csv": DADO})
+    destino = tmp_path / "d"
+    original = files_extract._move
+
+    def outro_chegou_antes(origem: str, final: str) -> None:
+        (destino / "sub" / "d").mkdir(parents=True, exist_ok=True)
+        (destino / "sub" / "d" / "outro.csv").write_text("outro")
+        original(origem, final)
+
+    monkeypatch.setattr(files_extract, "_move", outro_chegou_antes)
+    decompress_archive(arquivo, destino)
+
+    assert sorted(_arvore(destino)) == [
+        "sub",
+        "sub/a.csv",
+        "sub/d",
+        "sub/d/b.csv",
+        "sub/d/outro.csv",
+    ]
+
+
+@pytest.mark.parametrize("formato", ["zip", "tar"])
+def test_extracoes_simultaneas_com_a_mesma_subpasta(
+    tmp_path: Path, formato: str
+) -> None:
+    arquivos = []
+    for nome in ("a", "b"):
+        (tmp_path / nome).mkdir()
+        arquivos.append(_arquivo(tmp_path / nome, formato, {f"sub/{nome}.csv": DADO}))
+    for volta in range(300):
+        destino = tmp_path / f"d{volta}"
+        erros: list[BaseException] = []
+        largada = threading.Barrier(2)
+
+        def extrair(arquivo: Path, destino=destino, erros=erros, largada=largada):
+            largada.wait()
+            try:
+                decompress_archive(arquivo, destino)
+            except BaseException as exc:
+                erros.append(exc)
+
+        threads = [threading.Thread(target=extrair, args=(a,)) for a in arquivos]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert erros == []
+        assert sorted(_arvore(destino)) == ["sub", "sub/a.csv", "sub/b.csv"]
+
+
+def test_falha_no_meio_das_trocas_diz_quantos_foram(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    arquivo = _arquivo(tmp_path, "zip", {"a.csv": DADO, "b.csv": DADO, "c.csv": DADO})
+    destino = tmp_path / "d"
+    original = files_extract.os.replace
+    feitas: list[str] = []
+
+    def segunda_falha(origem: str, final: str) -> None:
+        if feitas:
+            raise OSError(errno.EIO, "erro de gravação")
+        feitas.append(final)
+        original(origem, final)
+
+    monkeypatch.setattr(files_extract.os, "replace", segunda_falha)
+    with pytest.raises(OSError) as pego:
+        decompress_archive(arquivo, destino)
+
+    assert f"1 de 3 itens já movidos para {destino}" in pego.value.__notes__
+
+
+@sem_7z
+@pytest.mark.parametrize(
+    "saida",
+    [
+        b"ERROR: CRC Failed : errno=28.csv\n",
+        b"ERROR: Data Error : a/errno=5 x.csv\n",
+    ],
+)
+def test_nome_de_membro_nao_vira_erro_do_disco(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, saida: bytes
+) -> None:
+    arquivo = tmp_path / "a.7z"
+    arquivo.write_bytes(b"x")
+    monkeypatch.setattr(
+        files_extract.subprocess,
+        "run",
+        lambda cmd, **_k: subprocess.CompletedProcess(cmd, 2, b"", saida),
+    )
+    with pytest.raises(StorageError):
+        decompress_archive(arquivo, tmp_path / "d")
+
+
+@sem_7z
+def test_erro_do_disco_ao_abrir_a_saida_do_7z(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    arquivo = tmp_path / "a.7z"
+    arquivo.write_bytes(b"x")
+    saida = b"ERROR: Cannot open output file : errno=28 : No space : /x/a.csv\n"
+    monkeypatch.setattr(
+        files_extract.subprocess,
+        "run",
+        lambda cmd, **_k: subprocess.CompletedProcess(cmd, 2, b"", saida),
+    )
+    with pytest.raises(OSError) as pego:
+        decompress_archive(arquivo, tmp_path / "d")
+    assert pego.value.errno == errno.ENOSPC
+
+
+def _outra_montagem(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Renomear a partir da pasta provisória responde ``EXDEV``."""
+
+    def recusar(original):
+        def renomear(origem, final):
+            if files_extract._STAGING_PREFIX in os.path.dirname(origem):
+                raise OSError(errno.EXDEV, "outra montagem")
+            original(origem, final)
+
+        return renomear
+
+    for nome in ("replace", "rename"):
+        monkeypatch.setattr(files_extract.os, nome, recusar(getattr(os, nome)))
+
+
+@posix
+def test_outra_montagem_copia_e_reextrai_com_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    arquivo = tmp_path / "a.tar"
+    with tarfile.open(arquivo, "w") as tf:
+        pasta = tarfile.TarInfo("sub")
+        pasta.type = tarfile.DIRTYPE
+        pasta.mode = 0o755
+        tf.addfile(pasta)
+        dado = tarfile.TarInfo("k.csv")
+        dado.size, dado.mtime = len(DADO), 900_000_000
+        tf.addfile(dado, io.BytesIO(DADO))
+        atalho = tarfile.TarInfo("ln")
+        atalho.type, atalho.linkname = tarfile.SYMTYPE, "k.csv"
+        tf.addfile(atalho)
+    destino = tmp_path / "d"
+    _outra_montagem(monkeypatch)
+
+    decompress_archive(arquivo, destino)
+    decompress_archive(arquivo, destino)
+
+    assert os.readlink(destino / "ln") == "k.csv"
+    assert (destino / "k.csv").read_bytes() == DADO
+    assert int((destino / "k.csv").stat().st_mtime) == 900_000_000
+    assert sorted(p.name for p in destino.iterdir()) == ["k.csv", "ln", "sub"]
+
+
+def test_copia_entre_montagens_que_falha_nao_e_arquivo_ruim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    arquivo = _arquivo(tmp_path, "zip", {"sub/a.csv": DADO})
+    destino = tmp_path / "d"
+    _outra_montagem(monkeypatch)
+
+    def falhar(*_a, **_k):
+        raise shutil.Error([("a", "b", "sem espaço")])
+
+    monkeypatch.setattr(files_extract.shutil, "copytree", falhar)
+    with pytest.raises(shutil.Error):
+        decompress_archive(arquivo, destino)
+    assert list(destino.iterdir()) == []
+
+
+@pytest.mark.parametrize("existe", [False, True])
+def test_pasta_repetida_no_tar_fica_com_a_data_do_ultimo(
+    tmp_path: Path, existe: bool
+) -> None:
+    arquivo = tmp_path / "a.tar"
+    with tarfile.open(arquivo, "w") as tf:
+        for data in (900_000_000, 800_000_000):
+            pasta = tarfile.TarInfo("sub")
+            pasta.type, pasta.mode, pasta.mtime = tarfile.DIRTYPE, 0o755, data
+            tf.addfile(pasta)
+        dado = tarfile.TarInfo("sub/k.csv")
+        dado.size = len(DADO)
+        tf.addfile(dado, io.BytesIO(DADO))
+    destino = tmp_path / "d"
+    if existe:
+        (destino / "sub").mkdir(parents=True)
+
+    decompress_archive(arquivo, destino)
+
+    assert int((destino / "sub").stat().st_mtime) == 800_000_000
+
+
+def _tar_com_hardlink(caminho: Path, alvo: str) -> Path:
+    with tarfile.open(caminho, "w") as tf:
+        link = tarfile.TarInfo("sub/h.csv")
+        link.type, link.linkname = tarfile.LNKTYPE, alvo
+        tf.addfile(link)
+        dado = tarfile.TarInfo("k.csv")
+        dado.size = len(DADO)
+        tf.addfile(dado, io.BytesIO(DADO))
+    return caminho
+
+
+def test_hardlink_para_membro_ausente_e_storage_error(tmp_path: Path) -> None:
+    arquivo = _tar_com_hardlink(tmp_path / "a.tar", "nao_existe.csv")
+    with pytest.raises(StorageError):
+        decompress_archive(arquivo, tmp_path / "d")
+    assert list((tmp_path / "d").iterdir()) == []
+
+
+@posix
+def test_hardlink_para_arquivo_que_so_existe_no_destino(tmp_path: Path) -> None:
+    arquivo = _tar_com_hardlink(tmp_path / "a.tar", "velho.csv")
+    destino = tmp_path / "d"
+    destino.mkdir()
+    (destino / "velho.csv").write_text("velho")
+    (destino / "velho.csv").chmod(0o400)
+
+    decompress_archive(arquivo, destino)
+
+    assert (destino / "sub" / "h.csv").samefile(destino / "velho.csv")
+    assert (destino / "velho.csv").read_text() == "velho"
+    assert (destino / "velho.csv").stat().st_mode & 0o777 == 0o400
+
+
+def test_sobra_da_pasta_provisoria_nao_e_listada(tmp_path: Path) -> None:
+    sobra = tmp_path / "ds" / f"{files_extract._STAGING_PREFIX}xx"
+    sobra.mkdir(parents=True)
+    (sobra / "a.parquet").write_bytes(b"x")
+    (tmp_path / f"{files_extract._STAGING_PREFIX}yy").mkdir()
+    (tmp_path / "ds" / "b.parquet").write_bytes(b"x")
+
+    assert LocalStorage(tmp_path).list() == ["ds/b.parquet"]
+    assert LocalStorage(tmp_path).list("ds") == ["ds/b.parquet"]
+    assert BaseDataRepository(tmp_path).list_dataset_ids() == ["ds"]
+    assert lake_parquet_files(tmp_path / "ds") == [tmp_path / "ds" / "b.parquet"]
+
+
+def test_interrupcao_durante_a_extracao_limpa_a_pasta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    arquivo = _arquivo(tmp_path, "zip", {"a.csv": DADO, "b.csv": DADO})
+    destino = tmp_path / "d"
+    original = zipfile.ZipFile.extract
+
+    def interromper(self, membro, destino_do_membro):
+        if membro.filename == "b.csv":
+            raise KeyboardInterrupt
+        return original(self, membro, destino_do_membro)
+
+    monkeypatch.setattr(zipfile.ZipFile, "extract", interromper)
+    with pytest.raises(KeyboardInterrupt):
+        decompress_archive(arquivo, destino)
+    assert list(destino.iterdir()) == []
+
+
+@nao_root
+@pytest.mark.parametrize("formato", FORMATOS)
+def test_pasta_somente_leitura_no_destino_e_recusada_antes(
+    tmp_path: Path, formato: str
+) -> None:
+    arquivo = _arquivo(tmp_path, formato, {"a.csv": DADO, "sub/b.csv": DADO})
+    destino = tmp_path / "d"
+    (destino / "sub").mkdir(parents=True)
+    (destino / "sub").chmod(0o500)
+
+    with pytest.raises(PermissionError):
+        decompress_archive(arquivo, destino)
+
+    assert _arvore(destino) == {"sub": None}
+    (destino / "sub").chmod(0o700)
+
+
+def test_nome_que_nao_e_utf8_e_arquivo_ruim(tmp_path: Path) -> None:
+    arquivo = _arquivo(tmp_path, "zip", {"é.csv": DADO})
+    arquivo.write_bytes(arquivo.read_bytes().replace("é".encode(), b"\xff\xfe"))
+    with pytest.raises(StorageError):
+        decompress_archive(arquivo, tmp_path / "d")
+    with pytest.raises(CorruptPayloadError):
+        check_payload(arquivo)

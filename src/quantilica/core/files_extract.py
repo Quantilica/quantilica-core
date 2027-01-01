@@ -7,6 +7,7 @@ import io
 import logging
 import lzma
 import os
+import posixpath
 import re
 import shutil
 import stat
@@ -16,10 +17,12 @@ import tempfile
 import warnings
 import zipfile
 import zlib
+from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from .exceptions import StorageError
 
@@ -62,6 +65,8 @@ def _is_bad_archive(exc: BaseException, *, reading: bool = True) -> bool:
     to); while writing it is the system's (a name the filesystem refuses).
     ``RuntimeError`` counts only for the encrypted ZIP member.
     """
+    if isinstance(exc, shutil.Error):  # a failed copy, which has no ``errno``
+        return False
     if isinstance(exc, OSError):
         return exc.errno is None or (reading and exc.errno == errno.EINVAL)
     if isinstance(exc, RuntimeError) and "password required" in str(exc):
@@ -121,7 +126,8 @@ def _bad_archive(message: str, cause: BaseException) -> StorageError:
 
 def _set_times(folders: Iterable[tuple[Path, float]]) -> None:
     """Give the folders that were merged into existing ones their archive time."""
-    for folder, mtime in sorted(folders, reverse=True):
+    # a folder listed twice takes the time of the last member
+    for folder, mtime in sorted(dict(folders).items(), reverse=True):
         with suppress(OSError):
             os.utime(folder, (mtime, mtime))
 
@@ -155,6 +161,7 @@ _DISK_ERRNOS = frozenset(
     for name in ("ENOSPC", "EDQUOT", "EIO", "EROFS", "EFBIG")
     if hasattr(errno, name)
 )
+_ERRNO_IN_7Z = re.compile(r"^(?:ERROR: Cannot [^:\n]*: )?errno=(\d+) : ", re.MULTILINE)
 _NOT_AN_ARCHIVE = re.compile(
     r"can ?not open the file as|can't open as archive|is not archive|unsupported",
     re.IGNORECASE,
@@ -255,10 +262,12 @@ def _publish(
 ) -> None:
     """Move what is in ``staging`` into ``dest``, entry by entry.
 
-    Every move is checked before the first one, so that a conflict, a link
-    that leaves ``dest`` or a missing permission leave ``dest`` untouched. A
-    failure of the moves themselves (I/O error) is not rolled back: the
-    entries already moved stay.
+    The moves are checked before the first one: file/folder conflict, link
+    that leaves ``dest``, missing write permission. The check does not foresee
+    everything (a link to a target whose folder does not exist, a folder
+    without write permission reached through a link, a file that is a mount
+    point, a change made meanwhile); a failure of a move is not rolled back:
+    the entries already moved stay, and the error has a note with the count.
 
     Args:
         archive: The archive, for messages.
@@ -270,17 +279,39 @@ def _publish(
         keep_mode: A file written over keeps its mode (ZIP).
         check_writable: Refuse to write over a read-only file (ZIP and TAR).
     """
-    moves = _plan_moves(
-        archive,
-        str(staging),
-        dest,
-        str(dest),
-        follow_links=follow_links,
-        keep_mode=keep_mode,
-        check_writable=check_writable,
-    )
-    for source, final in moves:
-        _move(source, final)
+    rules = {
+        "follow_links": follow_links,
+        "keep_mode": keep_mode,
+        "check_writable": check_writable,
+    }
+    moves = deque(_plan_moves(archive, str(staging), dest, str(dest), **rules))
+    moved = 0
+    try:
+        while moves:
+            source, final = moves.popleft()
+            try:
+                _move(source, final)
+            except OSError as exc:
+                folder = os.path.isdir(source) and not os.path.islink(source)
+                if exc.errno not in _TAKEN_ERRNOS or not (
+                    folder and os.path.isdir(final)
+                ):
+                    raise
+                # another call created the folder after the plan: merge into it
+                again = _plan_moves(archive, source, dest, final, **rules)
+                moves.extendleft(reversed(again))
+            else:
+                moved += 1
+    except BaseException as exc:
+        total = moved + 1 + len(moves)
+        exc.add_note(f"{moved} de {total} itens já movidos para {dest}")
+        raise
+
+
+# ``os.replace`` of a folder onto one that is not empty (Windows: any folder).
+_TAKEN_ERRNOS = frozenset(
+    {errno.ENOTEMPTY, errno.EEXIST} | ({errno.EACCES} if os.name == "nt" else set())
+)
 
 
 def _plan_moves(
@@ -370,9 +401,30 @@ def _move(source: str, final: str) -> None:
     except OSError as exc:
         if exc.errno != errno.EXDEV:  # a mount point inside the destination
             raise
-        shutil.move(source, final)
+        _copy_across(source, final)
     if locked:
         os.chmod(final, stat.S_IMODE(mode))
+
+
+def _copy_across(source: str, final: str) -> None:
+    """``os.replace`` across filesystems: copy next to ``final``, then rename."""
+    parent = os.path.dirname(final)
+    temporary = os.path.join(parent, f"{_STAGING_PREFIX}{uuid4().hex}")
+    try:
+        if os.path.islink(source):
+            os.symlink(os.readlink(source), temporary)
+        elif os.path.isdir(source):
+            shutil.copytree(source, temporary, symlinks=True)
+        else:
+            shutil.copy2(source, temporary)
+        os.replace(temporary, final)
+    except BaseException as exc:
+        if os.path.isdir(temporary) and not os.path.islink(temporary):
+            _rmtree_robust(Path(temporary), exc)
+        else:
+            with suppress(OSError):
+                os.unlink(temporary)
+        raise
 
 
 def _resolve_output_dir(output_dir: Path | str | None) -> Path:
@@ -486,6 +538,8 @@ def _safe_tar_extract(archive: Path, dest: Path) -> tuple[list[Path], int]:
         ):
             wanted: list[tarfile.TarInfo] = []
             folders: list[tuple[Path, float]] = []
+            names: set[str] = set()  # of the members seen, as they are written
+            outside: list[tuple[str, str]] = []  # hard links to files of ``dest``
             for member in tf.getmembers():
                 if _is_junk_name(member.name):
                     skipped += member.isfile()
@@ -495,14 +549,28 @@ def _safe_tar_extract(archive: Path, dest: Path) -> tuple[list[Path], int]:
                 # O nome como o filtro o grava: ``/etc/x`` vai para
                 # ``dest/etc/x``, e juntar o nome cru devolveria ``/etc/x``.
                 safe = tarfile.data_filter(member, str(resolved_dest))
-                wanted.append(member)
+                if (
+                    member.islnk()
+                    and posixpath.normpath(safe.linkname) not in names
+                    and (resolved_dest / safe.linkname).is_file()
+                ):
+                    outside.append((safe.linkname, safe.name))
+                else:
+                    wanted.append(member)
+                names.add(posixpath.normpath(safe.name))
                 if member.isfile():
                     extracted.append(resolved_dest / safe.name)
                 elif member.isdir():
                     folders.append((resolved_dest / safe.name, member.mtime))
             reading = False
             with _staging(resolved_dest) as staging:
-                tf.extractall(staging, members=wanted, filter="data")
+                try:
+                    tf.extractall(staging, members=wanted, filter="data")
+                except KeyError as exc:  # hard link to a member that is not there
+                    raise tarfile.ExtractError(exc.args[0]) from exc
+                for linked, name in outside:
+                    (staging / name).parent.mkdir(parents=True, exist_ok=True)
+                    os.link(resolved_dest / linked, staging / name)
                 _publish(
                     archive,
                     staging,
@@ -560,7 +628,8 @@ def _seven_zip_extract(archive: Path, dest: Path) -> tuple[list[Path], int]:
             stderr = result.stderr.decode(errors="replace").strip()
             stdout = (getattr(result, "stdout", None) or b"").decode(errors="replace")
             detail = stderr or "unknown error"
-            for number in map(int, re.findall(r"errno=(\d+)", stderr)):
+            # only where 7-Zip puts it: the text also has member names
+            for number in map(int, _ERRNO_IN_7Z.findall(stderr)):
                 if number in _DISK_ERRNOS:
                     raise OSError(number, os.strerror(number), str(dest))
             if archive.suffix.lower() == ".rar" and _NOT_AN_ARCHIVE.search(
