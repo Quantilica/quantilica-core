@@ -217,6 +217,10 @@ class DocFormatError(ValueError):
         self.problems = problems
         super().__init__("; ".join(problems))
 
+    def __reduce__(self) -> tuple[Any, ...]:
+        # the default would pass the joined message as ``problems``
+        return type(self), (self.problems,), self.__dict__
+
 
 @dataclass(frozen=True)
 class DocProblem:

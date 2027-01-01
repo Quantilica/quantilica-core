@@ -5,6 +5,15 @@ Todas as mudanças notáveis deste projeto serão documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## Não lançado
+
+### Corrigido
+
+- **Arquivo compactado ruim sai como `StorageError` em `decompress_archive` e `extracted_archive`.** TAR.GZ ou TAR.XZ truncado levantava `EOFError`; ZIP com dados estragados, `zlib.error`, `lzma.LZMAError` ou `OSError`; membro cifrado, `RuntimeError`; método de compressão que o Python não lê, `NotImplementedError`. Todos saem agora como `StorageError`, com a exceção original em `__cause__`. O do arquivo truncado continua sendo também um `EOFError`; quem capturava os outros tipos precisa capturar `StorageError`. Erro do sistema (disco cheio, permissão, E/S) continua subindo como `OSError`.
+- **Extração que falha não deixa saída parcial no `output_dir`.** Os arquivos e pastas criados por ela são removidos, assim como o arquivo que ela estava sobrescrevendo (e, no caminho do 7-Zip, os que ele já tinha sobrescrito). O resto do destino fica.
+- **`check_payload` recusa com `CorruptPayloadError` o ZIP com dados estragados ou membro cifrado** (antes escapavam `zlib.error`, `lzma.LZMAError` e `RuntimeError`), e **deixa subir o erro do sistema** (`OSError` de E/S ou permissão) em vez de chamá-lo de arquivo corrompido.
+- **As exceções do pacote sobrevivem a `pickle`**, inclusive de um pool de processos. `HttpStatusError`, `RetryableHttpStatusError`, `MaintenancePageError`, `CircuitOpenError` e `RetryError` falhavam ao ser reconstruídas, e `DocFormatError` voltava com `problems` trocado pela mensagem. Vale também para subclasses de `QuantilicaError` com `__init__` próprio; o `__init__` não é chamado de novo na volta.
+
 ## [0.46.0] - 2027-01-01
 
 ### Alterado

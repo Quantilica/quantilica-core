@@ -1,8 +1,27 @@
 """Exception hierarchy shared by Quantilica projects."""
 
+from typing import Any
+
+
+def _restore(cls: type[BaseException], args: tuple[Any, ...]) -> BaseException:
+    """Rebuild an unpickled exception without calling its ``__init__``."""
+    exc = cls.__new__(cls, *args)
+    exc.args = args
+    return exc
+
 
 class QuantilicaError(Exception):
-    """Base class for all domain-neutral Quantilica errors."""
+    """Base class for all domain-neutral Quantilica errors.
+
+    Survives ``pickle`` (a process pool sends exceptions back to the parent),
+    whatever the signature of the subclass: ``args`` and the attributes are
+    restored as they were.
+    """
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # ``Exception`` would call ``cls(*args)``, with ``args`` being only the
+        # message: a subclass with its own ``__init__`` could not be rebuilt.
+        return _restore, (type(self), self.args), self.__dict__
 
 
 class ConfigError(QuantilicaError):

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import errno
+import lzma
 import re
 import shutil
 import stat
@@ -10,6 +12,7 @@ import tarfile
 import tempfile
 import warnings
 import zipfile
+import zlib
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -27,6 +30,101 @@ _TAR_SUFFIXES = (
     ".tgz",
     ".txz",
 )
+
+
+# What the stdlib readers raise for a damaged, truncated or unreadable archive:
+# ``RuntimeError`` is the encrypted ZIP member (and ``NotImplementedError``, a
+# compression method or ZIP feature that ``zipfile`` does not read).
+_BAD_ARCHIVE_ERRORS = (
+    zipfile.BadZipFile,
+    tarfile.TarError,
+    EOFError,
+    zlib.error,
+    lzma.LZMAError,
+    RuntimeError,
+    UnicodeDecodeError,
+)
+
+
+def _is_bad_archive(exc: BaseException) -> bool:
+    """Whether ``exc``, raised while reading an archive, is the archive's fault.
+
+    An ``OSError`` with an ``errno`` comes from the system (disk full,
+    permission, I/O error) and says nothing about the file. Without one it is
+    the ``bz2``/``gzip`` readers refusing the data; ``EINVAL`` is a seek to an
+    offset that a damaged ZIP index points to.
+    """
+    if isinstance(exc, OSError):
+        return exc.errno in (None, errno.EINVAL)
+    return isinstance(exc, _BAD_ARCHIVE_ERRORS)
+
+
+class _TruncatedArchiveError(StorageError, EOFError):
+    """A truncated stream: still caught by who was catching ``EOFError``."""
+
+
+def _bad_archive(message: str, cause: BaseException) -> StorageError:
+    """The ``StorageError`` for a bad archive (raise it ``from cause``)."""
+    if isinstance(cause, EOFError):
+        return _TruncatedArchiveError(message)
+    return StorageError(message)
+
+
+def _state(path: Path) -> tuple[int, int, int] | None:
+    """What tells whether ``path`` was written to; ``None``: it does not exist."""
+    try:
+        st = path.lstat()
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size, st.st_ino
+
+
+@contextmanager
+def _undo_on_failure(dest: Path) -> Iterator[Callable[[Path], None]]:
+    """Remove what a failed extraction wrote into ``dest``.
+
+    The caller passes each path to the yielded function right before writing
+    it. On any exception, the files and folders that did not exist are removed,
+    and so is the file that was being written over, if it changed (it is left
+    half-written). Everything else in ``dest`` stays.
+    """
+    created: set[Path] = set()
+    last: tuple[Path, tuple[int, int, int] | None] | None = None
+
+    def writing(target: Path) -> None:
+        nonlocal last
+        for path in (target, *target.parents):
+            if path == dest or not _is_within(dest, path) or _state(path):
+                break
+            created.add(path)
+        last = target, _state(target)
+
+    try:
+        yield writing
+    except BaseException:
+        if last is not None:
+            target, before = last
+            if before is not None and _state(target) not in (before, None):
+                created.add(target)
+        _remove_created(created)
+        raise
+
+
+def _remove_created(paths: Iterable[Path]) -> None:
+    """Remove files and empty folders, deepest first, without ever raising."""
+    for path in sorted(paths, key=lambda p: len(p.parts), reverse=True):
+        try:
+            if path.is_dir() and not path.is_symlink():
+                path.rmdir()
+            else:
+                path.unlink(missing_ok=True)
+        except OSError as exc:
+            if path.exists():
+                warnings.warn(
+                    f"Could not remove partial output {path}: {exc}",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
 
 
 def _find_7z() -> str | None:
@@ -148,13 +246,17 @@ def _safe_zip_extract(archive: Path, dest: Path) -> tuple[list[Path], int]:
 
     Raises:
         StorageError: If a member would escape the destination (Zip Slip) or
-            the archive is not a valid ZIP.
+            the archive is damaged, truncated, encrypted or uses a method that
+            ``zipfile`` does not read. What was written is removed.
     """
     resolved_dest = dest.resolve()
     extracted: list[Path] = []
     skipped = 0
     try:
-        with zipfile.ZipFile(archive) as zf:
+        with (
+            zipfile.ZipFile(archive) as zf,
+            _undo_on_failure(resolved_dest) as writing,
+        ):
             for info in zf.infolist():
                 target = (resolved_dest / info.filename).resolve()
                 if not _is_within(resolved_dest, target):
@@ -167,10 +269,19 @@ def _safe_zip_extract(archive: Path, dest: Path) -> tuple[list[Path], int]:
                 if _is_junk_name(info.filename):
                     skipped += 1
                     continue
+                # where ``extract`` writes: it drops "", "." and ".." parts
+                parts = info.filename.split("/")
+                writing(
+                    resolved_dest.joinpath(
+                        *(p for p in parts if p not in ("", ".", ".."))
+                    )
+                )
                 zf.extract(info, resolved_dest)
                 extracted.append(resolved_dest / info.filename)
-    except zipfile.BadZipFile as exc:
-        raise StorageError(f"Invalid ZIP archive: {archive}") from exc
+    except Exception as exc:
+        if not _is_bad_archive(exc):
+            raise
+        raise _bad_archive(f"Invalid ZIP archive: {archive}", exc) from exc
     return extracted, skipped
 
 
@@ -191,7 +302,8 @@ def _safe_tar_extract(archive: Path, dest: Path) -> tuple[list[Path], int]:
         order) and how many junk files were skipped.
 
     Raises:
-        StorageError: If the archive is not a valid TAR.
+        StorageError: If the archive is not a valid TAR, or is damaged or
+            truncated. What was written is removed.
     """
     resolved_dest = dest.resolve()
     extracted: list[Path] = []
@@ -200,7 +312,15 @@ def _safe_tar_extract(archive: Path, dest: Path) -> tuple[list[Path], int]:
         with tarfile.open(archive, "r:*") as tf:
             members = tf.getmembers()
             wanted = [m for m in members if not _is_junk_name(m.name)]
-            tf.extractall(resolved_dest, members=wanted, filter="data")
+            with _undo_on_failure(resolved_dest) as writing:
+
+                def _announced() -> Iterator[tarfile.TarInfo]:
+                    for member in wanted:
+                        safe = tarfile.data_filter(member, str(resolved_dest))
+                        writing(resolved_dest / safe.name)
+                        yield member
+
+                tf.extractall(resolved_dest, members=_announced(), filter="data")
             for member in members:
                 if not member.isfile():
                     continue
@@ -211,8 +331,10 @@ def _safe_tar_extract(archive: Path, dest: Path) -> tuple[list[Path], int]:
                     # ``dest/etc/x``, e juntar o nome cru devolveria ``/etc/x``.
                     gravado = tarfile.data_filter(member, str(resolved_dest))
                     extracted.append(resolved_dest / gravado.name)
-    except tarfile.TarError as exc:
-        raise StorageError(f"Invalid TAR archive: {archive}") from exc
+    except Exception as exc:
+        if not _is_bad_archive(exc):
+            raise
+        raise _bad_archive(f"Invalid TAR archive: {archive}", exc) from exc
     return extracted, skipped
 
 
@@ -243,28 +365,37 @@ def _seven_zip_extract(archive: Path, dest: Path) -> tuple[list[Path], int]:
             member would end up outside ``dest``.
     """
     resolved_dest = dest.resolve()
-    before = {p for p in dest.rglob("*")}
-    result = subprocess.run(
-        # With no binary found, "7z" lets the OS raise FileNotFoundError, which
-        # the caller turns into the "not installed" message.
-        [_find_7z() or "7z", "x", str(archive), f"-o{dest}", "-y"],
-        check=False,
-        capture_output=True,
-        stdin=subprocess.DEVNULL,
-    )
-    if result.returncode != 0:
-        stderr = result.stderr.decode(errors="replace").strip()
-        stdout = (getattr(result, "stdout", None) or b"").decode(errors="replace")
-        detail = stderr or "unknown error"
-        if archive.suffix.lower() == ".rar" and _NOT_AN_ARCHIVE.search(
-            f"{stdout}\n{stderr}"
-        ):
-            detail += (
-                " (the installed 7-Zip may have no RAR codec: some distribution "
-                "builds lack it and the official 7-Zip for Windows has it; use "
-                "one with the codec or preconvert the archive to .zip/.tar.gz)"
-            )
-        raise StorageError(f"7z failed to decompress {archive}: {detail}")
+    before = {p: _state(p) for p in dest.rglob("*")}
+    try:
+        result = subprocess.run(
+            # With no binary found, "7z" lets the OS raise FileNotFoundError, which
+            # the caller turns into the "not installed" message.
+            [_find_7z() or "7z", "x", str(archive), f"-o{dest}", "-y"],
+            check=False,
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+        )
+        if result.returncode != 0:
+            stderr = result.stderr.decode(errors="replace").strip()
+            stdout = (getattr(result, "stdout", None) or b"").decode(errors="replace")
+            detail = stderr or "unknown error"
+            if archive.suffix.lower() == ".rar" and _NOT_AN_ARCHIVE.search(
+                f"{stdout}\n{stderr}"
+            ):
+                detail += (
+                    " (the installed 7-Zip may have no RAR codec: some distribution "
+                    "builds lack it and the official 7-Zip for Windows has it; use "
+                    "one with the codec or preconvert the archive to .zip/.tar.gz)"
+                )
+            raise StorageError(f"7z failed to decompress {archive}: {detail}")
+    except BaseException:
+        # new files, and the old ones 7z had started to overwrite
+        _remove_created(
+            p
+            for p in dest.rglob("*")
+            if p not in before or (not p.is_dir() and _state(p) != before[p])
+        )
+        raise
     kept: list[Path] = []
     skipped = 0
     created_dirs: list[Path] = []

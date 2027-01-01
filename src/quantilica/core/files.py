@@ -36,6 +36,7 @@ from .files_extract import (  # noqa: F401
     _ZIP_SUFFIX,
     _extract_into,
     _find_7z,
+    _is_bad_archive,
     _is_junk_member,
     _is_junk_name,
     _is_junk_parts,
@@ -333,7 +334,9 @@ def _check_zip(path: Path, label: str) -> None:
                     + (", ..." if len(unreadable) > 5 else ""),
                 )
                 return
-    except (zipfile.BadZipFile, OSError, EOFError, NotImplementedError) as exc:
+    except Exception as exc:
+        if not _is_bad_archive(exc):
+            raise
         raise CorruptPayloadError(f"{label}: ZIP inválido: {exc}") from exc
     proc = subprocess.run([tool, "t", "-bd", str(path)], capture_output=True, text=True)
     if proc.returncode != 0:
