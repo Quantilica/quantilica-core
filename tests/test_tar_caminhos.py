@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import sys
 import tarfile
 from pathlib import Path
 
@@ -21,20 +22,24 @@ def _tar(destino: Path, nome: str, corpo: bytes = b"do arquivo") -> Path:
 
 
 def test_membro_absoluto_devolve_o_arquivo_extraido(tmp_path):
-    da_maquina = tmp_path / "maquina" / "segredo.csv"
-    da_maquina.parent.mkdir()
-    da_maquina.write_bytes(b"da maquina")
-    archive = _tar(tmp_path / "a.tar.gz", da_maquina.as_posix())
+    """``/x`` é gravado em ``destino/x``; devolver ``/x`` seria o da máquina."""
+    archive = _tar(tmp_path / "a.tar.gz", "/quantilica-teste/dados.csv")
     saida = tmp_path / "saida"
 
     path = decompress_archive(archive, output_dir=saida)
 
-    assert path.resolve().is_relative_to(saida.resolve())
+    assert path.resolve() == (saida / "quantilica-teste" / "dados.csv").resolve()
     assert path.read_bytes() == b"do arquivo"
     with extracted_archive(archive) as temporario:
-        assert temporario != da_maquina
         assert temporario.read_bytes() == b"do arquivo"
-    assert da_maquina.read_bytes() == b"da maquina"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="letra de unidade só no Windows")
+def test_membro_com_letra_de_unidade_e_recusado(tmp_path):
+    archive = _tar(tmp_path / "a.tar.gz", "C:/quantilica-teste/dados.csv")
+
+    with pytest.raises(StorageError):
+        decompress_archive(archive, output_dir=tmp_path / "saida")
 
 
 def test_membro_que_sobe_de_pasta_e_recusado(tmp_path):
