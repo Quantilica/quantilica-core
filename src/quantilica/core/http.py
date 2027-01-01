@@ -16,6 +16,7 @@ import struct
 import tempfile
 import threading
 import time
+import warnings
 from collections.abc import AsyncGenerator, Callable, Mapping
 from dataclasses import dataclass
 from http.cookiejar import CookieJar
@@ -1961,7 +1962,12 @@ class HttpClient:
 
 @dataclass(frozen=True)
 class ZipMember:
-    """Metadata of an individual member inside a remote or local ZIP file."""
+    """Metadata of an individual member inside a remote or local ZIP file.
+
+    .. deprecated::
+        Só existe como retorno de :func:`remote_zip_members` e sai com ela na
+        próxima versão MAJOR.
+    """
 
     name: str
     size: int
@@ -1982,7 +1988,16 @@ def remote_zip_members(
     remote file, fetches the Central Directory record table (if not already
     within the fetched tail), and returns a list of :class:`ZipMember` objects
     without downloading the member bodies.
+
+    .. deprecated::
+        Sem uso no ecossistema e sem substituto. Sai na próxima versão MAJOR.
     """
+    warnings.warn(
+        "remote_zip_members está obsoleto e sai na próxima versão MAJOR; "
+        "não há substituto",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     head = client.head_or_get(url)
     raw_len = head.headers.get("Content-Length")
     if not raw_len:
