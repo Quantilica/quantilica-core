@@ -15,6 +15,7 @@ import pytest
 from test_ratelimit import FakeClock
 
 import quantilica.core.http as http_mod
+import quantilica.core.http_async as http_async_mod
 from quantilica.core import (
     AsyncHttpClient,
     CircuitOpenError,
@@ -763,13 +764,13 @@ def test_async_request_honours_retry_after(monkeypatch):
     async def fake_sleep(seconds):
         slept.append(seconds)
 
-    real = http_mod.async_retry_call
+    real = http_async_mod.async_retry_call
 
     async def with_fake_sleep(func, **kwargs):
         kwargs["sleep"] = fake_sleep
         return await real(func, **kwargs)
 
-    monkeypatch.setattr(http_mod, "async_retry_call", with_fake_sleep)
+    monkeypatch.setattr(http_async_mod, "async_retry_call", with_fake_sleep)
 
     async def handler(request):
         seen.append(1)
