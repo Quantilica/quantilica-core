@@ -52,11 +52,11 @@ write_manifest_sidecar(stat.path, manifest)  # grava <arquivo>.manifest.json ao 
 | `storage` | `LocalStorage` (escrita atômica por chave) e `BaseDataRepository` e `StampedDataRepository` (layout `{dataset_id}/` e nomes com carimbo `@AAAAMMDD`) |
 | `files` | Escrita atômica, `sha256`, `decompress_archive` e `extracted_archive` |
 | `manifests` | `DownloadManifest`, `ExecutionManifest`, `DatasetManifest`, `RunManifest` e o sidecar `<arquivo>.manifest.json` |
-| `sync` | Sincronização incremental: `FreshnessPolicy`, sondas HTTP/FTP e `should_skip` |
+| `sync` | Sincronização incremental: `FreshnessPolicy`, sonda HTTP e `should_skip` |
 | `regeneration` | Detecção de arquivo regenerado pela fonte sem mudança de conteúdo |
 | `lake` | Contrato do Data Lake em Parquet: `DatasetDescriptor`, `LakeConverter`, `materialize_view` |
 | `registry` | Registro público de fetchers (`FetcherInfo`) |
-| `dates`, `config`, `cache` | `utc_now`/`isoformat_utc`, `EnvSettings`/`load_dotenv` e `FileCache` |
+| `dates`, `config` | `utc_now`/`isoformat_utc` e `load_dotenv` |
 | `logging` | Logging estruturado via `get_logger` e `log_step` |
 | `exceptions` | Hierarquia padrão: `QuantilicaError`, `FetchError`, `ParseError`, `StorageError` |
 

@@ -7,6 +7,10 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Depreciado
+
+- **`FileCache`, `EnvSettings`, `remote_zip_members` e `FtpFreshnessProbe` emitem `DeprecationWarning` quando usados** (importar não avisa) e serão removidos na próxima versão MAJOR, junto com os tipos `CacheEntry` e `ZipMember`, que só servem a eles. Ninguém no ecossistema os usa. No lugar de `EnvSettings`, leia `os.environ` (`load_dotenv` continua); os outros não têm substituto. Os quatro saem da documentação pública.
+
 ### Corrigido
 
 - **`standalone_main` sem `argv` volta a expandir os argumentos no Windows.** A CLI autônoma passava a lista de `sys.argv` pronta ao app, e o click só expande `~`, variáveis de ambiente e curingas quando ele mesmo lê a linha de comando.
