@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import subprocess
 import sys
 import warnings
 
+import httpx2
+
 from quantilica.core.cache import FileCache
 from quantilica.core.config import EnvSettings
+from quantilica.core.http import AsyncHttpClient
 from quantilica.core.sync import FtpFreshnessProbe
 
 
@@ -32,6 +36,22 @@ def test_env_settings_avisa():
 
 def test_ftp_freshness_probe_avisa():
     _avisa_aqui("FtpFreshnessProbe", lambda: FtpFreshnessProbe(object()))
+
+
+def test_download_assincrono_com_manifesto_avisa(tmp_path):
+    transporte = httpx2.MockTransport(lambda _: httpx2.Response(200, content=b"x"))
+
+    async def baixa():
+        await AsyncHttpClient(transport=transporte).download_with_manifest(
+            "http://exemplo.test/a.bin",
+            tmp_path / "a.bin",
+            source_id="s",
+            dataset_id="d",
+            producer="p",
+        )
+
+    _avisa_aqui("AsyncHttpClient.download_with_manifest", lambda: asyncio.run(baixa()))
+    assert (tmp_path / "a.bin").read_bytes() == b"x"
 
 
 def test_importar_o_pacote_nao_avisa():

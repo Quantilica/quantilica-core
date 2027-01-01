@@ -5,6 +5,12 @@ Todas as mudanças notáveis deste projeto serão documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [Não lançado]
+
+### Descontinuado
+
+- **`AsyncHttpClient.download_with_manifest` emite `DeprecationWarning` quando usado** e será removido na próxima versão MAJOR. Use `HttpClient.download_with_manifest`; em código assíncrono, chame-o com `asyncio.to_thread` (cancelar a tarefa não interrompe o download já em andamento na thread). O comportamento não muda até a remoção, e o restante do `AsyncHttpClient` continua.
+
 ## [0.45.0] - 2026-12-31
 
 ### Descontinuado
