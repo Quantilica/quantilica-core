@@ -82,6 +82,11 @@ dev = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = ["-p", "no:cacheprovider"]
+# O download assíncrono com manifesto está obsoleto e segue testado até sair;
+# o aviso em si é conferido em test_depreciados.py.
+filterwarnings = [
+    "ignore:AsyncHttpClient.download_with_manifest:DeprecationWarning",
+]
 
 [tool.ruff]
 line-length = 88

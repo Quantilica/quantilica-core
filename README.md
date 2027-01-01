@@ -44,7 +44,7 @@ write_manifest_sidecar(stat.path, manifest)  # grava <arquivo>.manifest.json ao 
 
 | Módulo | Descrição |
 | :--- | :--- |
-| `http` | `HttpClient` e `AsyncHttpClient` com backoff exponencial, jitter, retomada de download e política por host (`HostPolicy`) |
+| `http` | `HttpClient` e `AsyncHttpClient` com backoff exponencial e jitter; retomada de download e política por host (`HostPolicy`) no `HttpClient` |
 | `ratelimit` | `TokenBucket`, `CircuitBreaker` (`CircuitOpenError`) e `HostGuard` para respeitar as fontes (o `RateLimiter` simples fica em `http`) |
 | `retry` | `retry_call`, `with_retry` e `exponential_delay` para falhas de rede e erros transientes |
 | `ftp` | `FtpClient`, `MonitoredFTP` e `parse_ftp_list_line` (listagens UNIX e IIS) |

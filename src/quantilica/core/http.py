@@ -16,6 +16,7 @@ import struct
 import tempfile
 import threading
 import time
+import warnings
 from collections.abc import AsyncGenerator, Callable, Mapping
 from dataclasses import dataclass
 from http.cookiejar import CookieJar
@@ -2574,35 +2575,22 @@ class AsyncHttpClient:
     ) -> Path:
         """Stream a URL to disk asynchronously with freshness check and manifest.
 
-        See :meth:`HttpClient.download_with_manifest` for parameter semantics
-        and the progress-aware retry budget (``attempts`` / ``max_resumes``).
-        As there, a freshness HEAD whose every attempt failed to connect ends
-        the download with :class:`RetryError` before any GET.
-
-        Args:
-            url: The URL to download.
-            target_path: The local path to save the file.
-            source_id: The source identifier.
-            dataset_id: The dataset identifier.
-            producer: The producer name.
-            params: Optional query parameters.
-            headers: Optional headers.
-            force: Whether to force download even if fresh.
-            check_size: Whether to check file size for freshness.
-            progress: Optional progress callback.
-            chunk_size: The chunk size for streaming.
-            expected_format: Optional payload format validated before the atomic
-                commit (see the sync :meth:`download_with_manifest`).
-            source_modified: A source date known to the caller, used only when
-                the server sends no ``Last-Modified``.
-            modified_source: Provenance of ``source_modified``.
-            expected_size: The size the caller knows the resource has, for
-                servers that state none (see the sync
-                :meth:`download_with_manifest`).
+        .. warning::
+           Deprecated, removed in the next MAJOR. Use
+           :meth:`HttpClient.download_with_manifest` (from async code, through
+           :func:`asyncio.to_thread`), which also documents the parameters and
+           the retry budget accepted here.
 
         Returns:
             Path: The path to the downloaded file.
         """
+        warnings.warn(
+            "AsyncHttpClient.download_with_manifest está obsoleto e sai na próxima "
+            "versão MAJOR; use HttpClient.download_with_manifest "
+            "(em código assíncrono, via asyncio.to_thread)",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         from .http_download import DownloadParams
         from .http_download_async import run_download_async
 
